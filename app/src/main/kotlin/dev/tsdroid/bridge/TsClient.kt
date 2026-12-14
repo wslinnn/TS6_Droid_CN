@@ -60,6 +60,9 @@ class TsClient {
          * the event cadence.
          */
         private const val STATE_FALLBACK_REFRESH_MS = 2_000L
+
+        /** TeamSpeak error id `client is flooding`: the server refused a burst and ignores us for a while. */
+        private const val SERVER_FLOODING = 524
     }
 
     @Volatile
@@ -137,6 +140,17 @@ class TsClient {
     private var eventLoopJob: Job? = null
     private val clientCoroutineScope = CoroutineScope(nativeDispatcher + SupervisorJob())
     private val connectMutex = Mutex()
+
+    // Spacing for our own `clientupdate`s, and try-without-password-first for
+    // channel moves. Both are only touched from the serialized native thread.
+    private val updateGate = ClientUpdateGate()
+    private val passwordGate = ChannelPasswordGate()
+    private var updateFlushJob: Job? = null
+
+    private val _channelPasswordRequired = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+
+    /** A channel move was refused for lack of a password: ask for it and move again. */
+    val channelPasswordRequired: SharedFlow<Long> = _channelPasswordRequired.asSharedFlow()
 
     val isConnected: Boolean
         get() = _state.value == ConnectionState.CONNECTED
@@ -473,13 +487,27 @@ class TsClient {
                 // anyway — the next connection starts from an empty roster.
                 _talkingUserIds.value = emptySet()
                 _whisperTalkingUserIds.value = emptySet()
+                onSessionEnded()
             }
-            "connected" -> _state.value = ConnectionState.CONNECTED
+            "connected" -> {
+                _state.value = ConnectionState.CONNECTED
+                // A fresh login: the server knows nothing about our last changes
+                updateGate.forgetServerView()
+            }
             // tslib 0.2.0 reconnect flow: a temporary drop emits
             // connection_lost and the native layer reconnects on its own;
             // only a permanent loss still emits "disconnected"
             "connection_lost" -> _state.value = ConnectionState.RECONNECTING
-            "reconnected" -> _state.value = ConnectionState.CONNECTED
+            "reconnected" -> {
+                _state.value = ConnectionState.CONNECTED
+                // The native layer has just re-sent our mute, away status and
+                // nickname; a change that was still waiting is owed nonetheless
+                updateGate.syncedWithServer()
+                scheduleSelfUpdateFlush()
+            }
+            // Our move is over once we arrive: a later password error is
+            // not about it
+            "channel_joined" -> passwordGate.moveFinished()
             // Talk status is folded into StateFlows rather than forwarded as
             // individual events: the speaking set is latest-value state, so a
             // dropped `talk_status_stop` would otherwise leave a user shown as
@@ -552,6 +580,16 @@ class TsClient {
                 val message = event.data["message"] as? String ?: return
                 val code = (event.data["error_id"] as? Number)?.toInt()
                 Log.w(TAG, "Command error $code: $message")
+                if (code == SERVER_FLOODING) {
+                    // The server refused a burst and ignores us for a while.
+                    // Whatever of ours it turned away goes out again after that
+                    updateGate.flooded(nowMs())
+                    scheduleSelfUpdateFlush()
+                }
+                passwordGate.commandError(code ?: 0, nowMs())?.let { channelId ->
+                    Log.i(TAG, "Channel $channelId wants its password")
+                    _channelPasswordRequired.tryEmit(channelId)
+                }
                 _commandErrors.tryEmit(CommandError(code, message))
             }
             "channel_permissions_updated" -> {
@@ -668,6 +706,7 @@ class TsClient {
         // longer exist on the next session
         _talkingUserIds.value = emptySet()
         _whisperTalkingUserIds.value = emptySet()
+        onSessionEnded()
     }
 
     private fun closeClient(c: Client, reason: String) {
@@ -807,6 +846,11 @@ class TsClient {
 
     fun moveToChannel(channelId: Long, password: String?) {
         launchNativeCommand("moveToChannel") {
+            // Sent as given — without a password unless the user already
+            // typed one. The server's refusal is what makes the UI ask
+            // (see [channelPasswordRequired]), so accounts allowed to ignore
+            // channel passwords are never bothered
+            passwordGate.moveAttempted(channelId, nowMs())
             this.moveToChannel(channelId, password)
         }
     }
@@ -835,8 +879,54 @@ class TsClient {
     fun setInputMuted(muted: Boolean) {
         Log.i(TAG, "setInputMuted($muted) client=${if (client != null) "present" else "NULL"}")
         launchNativeCommand("setInputMuted") {
-            this.setInputMuted(muted)
+            submitSelfUpdate(SelfUpdate.INPUT_MUTED, muted.toString())
         }
+    }
+
+    private fun nowMs(): Long = System.nanoTime() / 1_000_000
+
+    /**
+     * Queues a change about ourselves through [updateGate], which sends it
+     * now, later, or not at all.
+     */
+    private fun submitSelfUpdate(kind: SelfUpdate, value: String) {
+        when (updateGate.request(kind, value, nowMs())) {
+            UpdateVerdict.SEND_NOW -> sendSelfUpdate(kind, value)
+            UpdateVerdict.DEFERRED -> scheduleSelfUpdateFlush()
+            UpdateVerdict.UNCHANGED ->
+                Log.d(TAG, "$kind update dropped: the server already has it")
+        }
+    }
+
+    private fun sendSelfUpdate(kind: SelfUpdate, value: String) {
+        val c = client ?: return
+        when (kind) {
+            SelfUpdate.INPUT_MUTED -> c.setInputMuted(value.toBoolean())
+            else -> Log.w(TAG, "No native interface for a $kind update yet")
+        }
+    }
+
+    /**
+     * Hands [updateGate] its next waiting change once the slot is free. The
+     * wait is a suspension, so the native thread keeps serving the event loop.
+     */
+    private fun scheduleSelfUpdateFlush() {
+        updateFlushJob?.cancel()
+        val dueAtMs = updateGate.nextDueAtMs() ?: return
+        updateFlushJob = clientCoroutineScope.launch {
+            delay((dueAtMs - nowMs()).coerceAtLeast(0L))
+            val (kind, value) = updateGate.takeDue(nowMs()) ?: return@launch
+            sendSelfUpdate(kind, value)
+            scheduleSelfUpdateFlush()
+        }
+    }
+
+    /** The session is over: nothing is owed to it anymore and the next one starts clean. */
+    private fun onSessionEnded() {
+        updateFlushJob?.cancel()
+        updateFlushJob = null
+        updateGate.forgetServerView()
+        passwordGate.moveFinished()
     }
 
     suspend fun downloadFile(channelId: Long, path: String): ByteArray? {

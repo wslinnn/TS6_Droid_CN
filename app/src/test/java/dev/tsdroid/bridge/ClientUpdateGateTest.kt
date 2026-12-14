@@ -1,0 +1,127 @@
+package dev.tsdroid.bridge
+
+import dev.tsdroid.bridge.SelfUpdate.AWAY
+import dev.tsdroid.bridge.SelfUpdate.INPUT_MUTED
+import dev.tsdroid.bridge.SelfUpdate.NICKNAME
+import dev.tsdroid.bridge.UpdateVerdict.DEFERRED
+import dev.tsdroid.bridge.UpdateVerdict.SEND_NOW
+import dev.tsdroid.bridge.UpdateVerdict.UNCHANGED
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class ClientUpdateGateTest {
+
+    private val t0 = 100_000L
+
+    // Minimum interval 1 500 ms, flood lockout 10 000 ms
+    private val gate = ClientUpdateGate()
+
+    @Test
+    fun `the first change leaves at once`() {
+        assertEquals(SEND_NOW, gate.request(INPUT_MUTED, "false", t0))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `a change right behind another waits for the minimum interval`() {
+        gate.request(INPUT_MUTED, "false", t0)
+
+        assertEquals(DEFERRED, gate.request(AWAY, "true", t0 + 100L))
+        assertEquals(t0 + 1_500L, gate.nextDueAtMs())
+        assertNull(gate.takeDue(t0 + 1_499L))
+        assertEquals(AWAY to "true", gate.takeDue(t0 + 1_500L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `of several changes in one window only the latest is sent`() {
+        gate.request(NICKNAME, "nine", t0)
+        gate.request(NICKNAME, "ace", t0 + 100L)
+        gate.request(NICKNAME, "eve", t0 + 200L)
+
+        assertEquals(NICKNAME to "eve", gate.takeDue(t0 + 1_500L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `the state the server already has is not sent again`() {
+        gate.request(NICKNAME, "nine", t0)
+
+        assertEquals(UNCHANGED, gate.request(NICKNAME, "nine", t0 + 60_000L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `going back to the server's state withdraws the waiting change`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        assertEquals(DEFERRED, gate.request(INPUT_MUTED, "true", t0 + 100L))
+
+        assertEquals(UNCHANGED, gate.request(INPUT_MUTED, "false", t0 + 200L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `a flood holds everything until the lockout ends, then the last states go out again`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.request(AWAY, "true", t0 + 2_000L)
+        gate.flooded(t0 + 2_100L)
+
+        assertNull(gate.takeDue(t0 + 12_099L))
+        assertEquals(t0 + 12_100L, gate.nextDueAtMs())
+        assertEquals(INPUT_MUTED to "false", gate.takeDue(t0 + 12_100L))
+        // Still spaced after the lockout
+        assertNull(gate.takeDue(t0 + 13_000L))
+        assertEquals(AWAY to "true", gate.takeDue(t0 + 13_600L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `a change asked during the lockout waits for it like the rest`() {
+        gate.flooded(t0)
+
+        assertEquals(DEFERRED, gate.request(NICKNAME, "nine", t0 + 1_000L))
+        assertEquals(NICKNAME to "nine", gate.takeDue(t0 + 10_000L))
+    }
+
+    @Test
+    fun `after forgetting the server view the same state is sent again`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.flooded(t0 + 100L)
+
+        gate.forgetServerView()
+
+        assertEquals(SEND_NOW, gate.request(INPUT_MUTED, "false", t0 + 200L))
+    }
+
+    @Test
+    fun `after a native restore nothing is re-sent, except what never left`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.request(AWAY, "true", t0 + 2_000L)
+        // Deferred: too close behind the away change
+        gate.request(INPUT_MUTED, "true", t0 + 2_100L)
+
+        gate.syncedWithServer()
+
+        assertEquals(INPUT_MUTED to "true", gate.takeDue(t0 + 9_000L))
+        assertNull(gate.nextDueAtMs())
+        assertEquals(UNCHANGED, gate.request(AWAY, "true", t0 + 9_100L))
+    }
+
+    @Test
+    fun `nothing is due when nothing was ever asked`() {
+        assertNull(gate.nextDueAtMs())
+        assertNull(gate.takeDue(t0))
+    }
+
+    @Test
+    fun `away value carries flag and message, and a blank message is no message`() {
+        assertEquals(encodeAwayValue(true, null), encodeAwayValue(true, "   "))
+        assertEquals(true to "lunch", decodeAwayValue(encodeAwayValue(true, " lunch ")))
+        // Going online drops the message the caller may still be holding
+        assertEquals(false to null, decodeAwayValue(encodeAwayValue(false, "leftover")))
+        for (message in listOf("", "a;b=c", "离开", "two  spaces")) {
+            assertEquals(true to message.ifEmpty { null }, decodeAwayValue(encodeAwayValue(true, message)))
+        }
+    }
+}
