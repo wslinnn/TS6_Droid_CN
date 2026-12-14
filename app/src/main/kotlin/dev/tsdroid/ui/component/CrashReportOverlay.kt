@@ -1,6 +1,7 @@
 package dev.tsdroid.ui.component
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import android.widget.Toast
 import dev.tsdroid.han.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -35,21 +38,43 @@ private const val CRASH_FILE = "last_crash.txt"
 /**
  * 上次崩溃报告浮层：启动时读取 filesDir/last_crash.txt（由 TsDroidApp 的
  * 崩溃陷阱写入），存在则悬浮展示，支持一键复制回传排障、删除清除。
+ *
+ * 复制经剪贴板，内容有上限：过长的报告只复制首尾，完整内容用「保存全文」导出。
  */
 @Composable
 fun CrashReportOverlay(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var crashText by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val file = remember(context) { File(context.filesDir, CRASH_FILE) }
+    var report by remember { mutableStateOf<CrashReport?>(null) }
 
-    LaunchedEffect(Unit) {
-        crashText = withContext(Dispatchers.IO) {
-            val file = File(context.filesDir, CRASH_FILE)
-            if (file.exists()) runCatching { file.readText() }.getOrNull() else null
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    file.inputStream().use { input ->
+                        checkNotNull(context.contentResolver.openOutputStream(uri)).use { input.copyTo(it) }
+                    }
+                }.isSuccess
+            }
+            val message = if (saved) context.getString(R.string.file_saved, CRASH_FILE)
+            else context.getString(R.string.crash_export_failed)
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 
-    crashText?.let { crash ->
+    LaunchedEffect(Unit) {
+        report = withContext(Dispatchers.IO) {
+            if (file.exists()) runCatching { file.bufferedReader().use(::readCrashReport) }.getOrNull()
+            else null
+        }
+    }
+
+    report?.let { crash ->
         Card(
             modifier = modifier
                 .fillMaxWidth()
@@ -60,38 +85,48 @@ fun CrashReportOverlay(modifier: Modifier = Modifier) {
             ),
         ) {
             Column(Modifier.padding(12.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.crash_report_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    Row {
-                        TextButton(onClick = {
-                            clipboard.setText(AnnotatedString(crash))
-                            Toast.makeText(context, R.string.common_copied, Toast.LENGTH_SHORT).show()
-                        }) {
-                            Text(
-                                stringResource(R.string.common_copy),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                            )
+                Text(
+                    text = stringResource(R.string.crash_report_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Row {
+                    TextButton(onClick = {
+                        val copied = crash.copyTo { clipboard.setText(AnnotatedString(it)) }
+                        val message = when {
+                            !copied -> R.string.crash_copy_failed
+                            crash.shortened -> R.string.crash_copy_short
+                            else -> R.string.common_copied
                         }
-                        TextButton(onClick = {
-                            runCatching { context.filesDir.resolve(CRASH_FILE).delete() }
-                            crashText = null
-                        }) {
-                            Text(
-                                stringResource(R.string.close),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                            )
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }) {
+                        Text(
+                            stringResource(R.string.common_copy),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                    TextButton(onClick = {
+                        runCatching { exportLauncher.launch(CRASH_FILE) }.onFailure {
+                            Toast.makeText(context, R.string.crash_export_failed, Toast.LENGTH_SHORT).show()
                         }
+                    }) {
+                        Text(
+                            stringResource(R.string.crash_export),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                    TextButton(onClick = {
+                        runCatching { file.delete() }
+                        report = null
+                    }) {
+                        Text(
+                            stringResource(R.string.close),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
                     }
                 }
                 Text(
-                    text = crash.takeLast(2000),
+                    text = crash.text.takeLast(2000),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                     maxLines = 10,

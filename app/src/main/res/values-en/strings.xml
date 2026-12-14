@@ -229,6 +229,10 @@
     <string name="crash_report_title">Previous abnormal exit detected</string>
     <string name="common_copy">Copy</string>
     <string name="common_copied">Copied</string>
+    <string name="crash_copy_short">Beginning and end copied. Save the full report for everything.</string>
+    <string name="crash_copy_failed">Copy failed. Try saving the full report.</string>
+    <string name="crash_export">Save full report</string>
+    <string name="crash_export_failed">Save failed. The original report is kept.</string>
     <string name="back">Back</string>
     <string name="common_delete">Delete</string>
     <string name="diag_log_title">Logs</string>

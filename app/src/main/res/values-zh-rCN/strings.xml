@@ -229,6 +229,10 @@
     <string name="crash_report_title">检测到上次异常退出</string>
     <string name="common_copy">复制</string>
     <string name="common_copied">已复制</string>
+    <string name="crash_copy_short">已复制日志首尾，点「保存全文」可导出完整报告</string>
+    <string name="crash_copy_failed">复制失败，可尝试保存全文</string>
+    <string name="crash_export">保存全文</string>
+    <string name="crash_export_failed">保存失败，原报告已保留</string>
     <string name="back">返回</string>
     <string name="common_delete">删除</string>
     <string name="diag_log_title">日志</string>

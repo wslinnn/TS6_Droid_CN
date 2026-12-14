@@ -230,6 +230,10 @@
     <string name="crash_report_title">Fermeture anormale détectée</string>
     <string name="common_copy">Copier</string>
     <string name="common_copied">Copié</string>
+    <string name="crash_copy_short">Début et fin copiés. Enregistrez le rapport complet pour tout lire.</string>
+    <string name="crash_copy_failed">Échec de la copie. Essayez d\'enregistrer le rapport complet.</string>
+    <string name="crash_export">Enregistrer tout</string>
+    <string name="crash_export_failed">Échec de l\'enregistrement. Le rapport d\'origine est conservé.</string>
     <string name="back">Retour</string>
     <string name="common_delete">Supprimer</string>
     <string name="diag_log_title">Journaux</string>
