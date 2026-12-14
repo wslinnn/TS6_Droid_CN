@@ -71,6 +71,7 @@ import dev.tslib.Identity
 import dev.tslib.Channel
 import dev.tslib.User
 import dev.tsdroid.ui.component.ChannelTree
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -125,7 +126,18 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     }
 
     private val binder = LocalBinder()
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    /**
+     * 这个作用域驱动着通话连接与盖在其它应用之上的悬浮窗。launch 里的未捕获异常会
+     * 直达线程的崩溃处理器，把整个进程带走——悬浮窗画错一个气泡的代价不该是通话
+     * 中断。连接路径各自处理自己的错误；仍漏到这里的是界面层的疏漏，只记日志。
+     */
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.Main +
+            CoroutineExceptionHandler { _, error ->
+                Log.e(TAG, "Unhandled failure in the service, keeping the session alive", error)
+            },
+    )
 
     val tsClient = TsClient()
     lateinit var audioBridge: AudioBridge
