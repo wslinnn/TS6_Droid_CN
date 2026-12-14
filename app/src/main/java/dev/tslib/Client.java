@@ -272,6 +272,84 @@ public class Client implements AutoCloseable {
     }
 
     /**
+     * Whisper to whole server groups on top of the targets of
+     * {@link #setWhisperTargets(int[], long[])}. The server resolves the
+     * members, so it keeps working as the membership changes. Has to be set
+     * again after a reconnect.
+     *
+     * @param groups server group ids (empty to clear)
+     * @throws TsLibException on error
+     */
+    public void setWhisperGroups(long[] groups) {
+        checkNotClosed();
+        nativeSetWhisperGroups(nativePtr, groups);
+    }
+
+    /**
+     * Set our own away state. Away is a status flag only; voice and text
+     * keep working. Going online clears the flag and the message.
+     *
+     * @param away    true for away
+     * @param message away message, or {@code null} / blank for away without a reason
+     * @throws TsLibException on error
+     */
+    public void setAway(boolean away, String message) {
+        checkNotClosed();
+        nativeSetAway(nativePtr, away, message);
+    }
+
+    /**
+     * Change our nickname for this session only. The identity file and the
+     * next connect are untouched.
+     *
+     * @param nickname new nickname; must not be blank
+     * @throws TsLibException on error
+     */
+    public void setNickname(String nickname) {
+        checkNotClosed();
+        nativeSetNickname(nativePtr, nickname);
+    }
+
+    /**
+     * Ask the server for its server group list again. It is requested on
+     * connect; read the answer with {@link #getServerGroups()}.
+     *
+     * @throws TsLibException on error
+     */
+    public void requestServerGroupList() {
+        checkNotClosed();
+        nativeRequestServerGroupList(nativePtr);
+    }
+
+    /** Same as {@link #requestServerGroupList()}, for channel groups. */
+    public void requestChannelGroupList() {
+        checkNotClosed();
+        nativeRequestChannelGroupList(nativePtr);
+    }
+
+    /**
+     * The server's server groups, sorted by id. Empty until the server has
+     * answered the list request sent on connect.
+     *
+     * @throws TsLibException on error
+     */
+    public ServerGroup[] getServerGroups() {
+        checkNotClosed();
+        return nativeGetServerGroups(nativePtr);
+    }
+
+    /**
+     * The server's channel groups, sorted by id. Empty until the server has
+     * answered the list request sent on connect.
+     *
+     * @throws TsLibException on error
+     */
+    public ChannelGroup[] getChannelGroups() {
+        checkNotClosed();
+        return nativeGetChannelGroups(nativePtr);
+    }
+
+    /**
      * Move to a different channel.
      *
      * @param channelId target channel ID
@@ -461,6 +539,13 @@ public class Client implements AutoCloseable {
     private static native void nativeSendPrivateMessage(long ptr, int userId, String msg);
     private static native void nativeSendPoke(long ptr, int userId, String msg);
     private static native void nativeSetWhisperTargets(long ptr, int[] clients, long[] channels);
+    private static native void nativeSetWhisperGroups(long ptr, long[] groups);
+    private static native void nativeSetAway(long ptr, boolean away, String message);
+    private static native void nativeSetNickname(long ptr, String nickname);
+    private static native void nativeRequestServerGroupList(long ptr);
+    private static native void nativeRequestChannelGroupList(long ptr);
+    private static native ServerGroup[] nativeGetServerGroups(long ptr);
+    private static native ChannelGroup[] nativeGetChannelGroups(long ptr);
     private static native void nativeMoveToChannel(long ptr, long channelId, String password);
     private static native double[] nativeGetNetworkStats(long ptr);
     private static native void nativeSyncState(long ptr);

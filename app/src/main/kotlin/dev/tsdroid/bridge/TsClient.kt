@@ -37,6 +37,13 @@ data class TsFileEntry(
     val isFile: Boolean,
 )
 
+/** A server or channel group as the server lists it. */
+data class TsGroup(
+    val id: Long,
+    val name: String,
+    val iconId: Long,
+)
+
 class TsClient {
 
     companion object {
@@ -840,6 +847,53 @@ class TsClient {
         }
     }
 
+    /**
+     * Whisper to whole server groups on top of [setWhisperTargets]. The server
+     * resolves the members, so it keeps working as the membership changes.
+     * An empty array removes the group targets.
+     */
+    fun setWhisperGroups(groups: LongArray) {
+        launchNativeCommand("setWhisperGroups") {
+            this.setWhisperGroups(groups)
+        }
+    }
+
+    /** The server's server groups, sorted by id; empty until the server has answered the request sent on connect. */
+    suspend fun getServerGroups(): List<TsGroup> = withContext(nativeDispatcher) {
+        try {
+            client?.serverGroups?.map { TsGroup(it.id, it.name, it.iconId) } ?: emptyList()
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            Log.w(TAG, "getServerGroups failed", e)
+            emptyList()
+        }
+    }
+
+    /** The server's channel groups, sorted by id; requested and read like the server groups. */
+    suspend fun getChannelGroups(): List<TsGroup> = withContext(nativeDispatcher) {
+        try {
+            client?.channelGroups?.map { TsGroup(it.id, it.name, it.iconId) } ?: emptyList()
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            Log.w(TAG, "getChannelGroups failed", e)
+            emptyList()
+        }
+    }
+
+    /** Asks the server for its server group list again, for a panel that wants fresh names. */
+    fun requestServerGroupList() {
+        launchNativeCommand("requestServerGroupList") {
+            this.requestServerGroupList()
+        }
+    }
+
+    /** Asks the server for its channel group list again. */
+    fun requestChannelGroupList() {
+        launchNativeCommand("requestChannelGroupList") {
+            this.requestChannelGroupList()
+        }
+    }
+
     fun moveToChannel(channelId: Long) {
         moveToChannel(channelId, null)
     }
@@ -883,6 +937,24 @@ class TsClient {
         }
     }
 
+    /**
+     * Our away status for this session, with an optional message. Away is a
+     * status flag only; voice and text keep working. Going online clears the
+     * flag and the message.
+     */
+    fun setAway(away: Boolean, message: String?) {
+        launchNativeCommand("setAway") {
+            submitSelfUpdate(SelfUpdate.AWAY, encodeAwayValue(away, message))
+        }
+    }
+
+    /** A nickname for this session only: the identity file and the next connect keep their own. */
+    fun setNickname(nickname: String) {
+        launchNativeCommand("setNickname") {
+            submitSelfUpdate(SelfUpdate.NICKNAME, nickname)
+        }
+    }
+
     private fun nowMs(): Long = System.nanoTime() / 1_000_000
 
     /**
@@ -902,7 +974,11 @@ class TsClient {
         val c = client ?: return
         when (kind) {
             SelfUpdate.INPUT_MUTED -> c.setInputMuted(value.toBoolean())
-            else -> Log.w(TAG, "No native interface for a $kind update yet")
+            SelfUpdate.AWAY -> {
+                val (away, message) = decodeAwayValue(value)
+                c.setAway(away, message)
+            }
+            SelfUpdate.NICKNAME -> c.setNickname(value)
         }
     }
 
