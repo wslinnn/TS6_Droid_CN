@@ -11,8 +11,11 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import dev.tsdroid.data.AppLog as Log
 import androidx.core.content.ContextCompat
@@ -29,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -120,6 +124,9 @@ class AudioBridge(
          * covers the whole window at a few seconds' resolution.
          */
         private const val AEC_ZEROED_POLL_MS = 5_000L
+
+        /** A system silence shorter than this is not worth replacing the recorder over. */
+        private const val MIN_SILENCE_FOR_REBUILD_MS = 1_000L
 
         /** Output volume multiplier while another app holds transient focus (can-duck). */
         private const val DUCK_FACTOR = 0.3f
@@ -385,6 +392,37 @@ class AudioBridge(
         else -> "type=$this"
     }
 
+    /**
+     * Only our own recording's configuration matters: the list also carries
+     * every other app that records. A silence shorter than
+     * [MIN_SILENCE_FOR_REBUILD_MS] is not worth a rebuild — some ROMs report
+     * the recorder as silenced for an instant while it starts.
+     */
+    private fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+        val sessionId = try {
+            synchronized(captureSwapLock) { audioRecord?.audioSessionId }
+        } catch (_: IllegalStateException) {
+            null
+        } ?: return
+        val own = configs.firstOrNull { it.clientAudioSessionId == sessionId } ?: return
+        val silenced = own.isClientSilenced
+        if (silenced == silencedBySystem) return
+        silencedBySystem = silenced
+        if (silenced) {
+            silencedAt = SystemClock.elapsedRealtime()
+            Log.w(TAG, "The system silenced our microphone (session=$sessionId)")
+            onCaptureEvent(CaptureEvent.SILENCED_BY_SYSTEM)
+        } else {
+            Log.i(TAG, "The system released our microphone (session=$sessionId)")
+            onCaptureEvent(CaptureEvent.SILENCE_LIFTED)
+            if (SystemClock.elapsedRealtime() - silencedAt >= MIN_SILENCE_FOR_REBUILD_MS) {
+                // A recorder that was silenced for a while is not trusted to
+                // come back on its own; the loop replaces it
+                captureRebuildRequested = true
+            }
+        }
+    }
+
     private var audioFocusRequest: AudioFocusRequest? = null
 
     // Scope of the running capture — used to retry focus acquisition after
@@ -487,6 +525,63 @@ class AudioBridge(
         vadThresholdDb = db
     }
 
+    /**
+     * Sources of the transmit decision besides the mute flag. They are kept
+     * apart from it on purpose: `_isMuted` is the gate push-to-talk borrows,
+     * and pushing other meanings into it has misfired before. See
+     * [transmitPermitted].
+     */
+    @Volatile
+    private var doNotDisturb = false
+
+    @Volatile
+    private var whisperHeld = false
+
+    /** True while a whisper hold has cleared the server-side mute flag on the flag's behalf. */
+    @Volatile
+    private var whisperOpenedMute = false
+
+    /**
+     * Noise-suppression strength of the echo canceller. Read when a capture
+     * session creates its engine; a change while capturing asks the loop to
+     * re-create it, because the engine belongs to that thread.
+     */
+    @Volatile
+    var noiseSuppression: NoiseSuppression = NoiseSuppression.DEFAULT
+        private set
+
+    @Volatile
+    private var aecRebuildRequested = false
+
+    private val _captureStatus = MutableStateFlow(CaptureStatus.IDLE)
+
+    /** What the microphone is doing; a "microphone unavailable" banner reads this. */
+    val captureStatus: StateFlow<CaptureStatus> = _captureStatus.asStateFlow()
+
+    /**
+     * The system can silence our microphone without stopping the app — the
+     * quick-settings microphone switch, a call that takes the mic — and some
+     * ROMs never revive a recorder that was silenced. This callback hears
+     * when the silence starts and ends; the capture loop, which owns the
+     * recorder, rebuilds it at the end.
+     */
+    private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+            onRecordingConfigChanged(configs)
+        }
+    }
+    private var recordingCallbackRegistered = false
+
+    /** Last silence state the system reported for our recording; only changes are acted upon. */
+    @Volatile
+    private var silencedBySystem = false
+    @Volatile
+    private var silencedAt = 0L
+
+    /** Raised by the recording callback; the capture loop replaces its recorder when it sees it. */
+    @Volatile
+    private var captureRebuildRequested = false
+
     @Volatile
     private var mutedUserIds: Set<Int> = emptySet()
 
@@ -551,6 +646,16 @@ class AudioBridge(
                     Log.w(TAG, "Audio device callback registration failed; route changes will not reset AEC", t)
                 }
             }
+            // The main looper only forwards the event; the rebuild itself
+            // happens on the capture thread (see [recordingCallback])
+            if (!recordingCallbackRegistered) {
+                try {
+                    audioManager.registerAudioRecordingCallback(recordingCallback, Handler(Looper.getMainLooper()))
+                    recordingCallbackRegistered = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Audio recording callback registration failed; a silenced microphone will wait for the watchdog", t)
+                }
+            }
             // Push-mode receive: frames are invoked from the native pump the
             // moment they arrive, skipping the event flow entirely
             tsClient.setAudioSink(audioSink)
@@ -597,6 +702,21 @@ class AudioBridge(
     }
 
     /**
+     * Feed the capture state machine. Events arrive from the capture thread,
+     * the service and the recording callback, so the update is atomic.
+     */
+    private fun onCaptureEvent(event: CaptureEvent) {
+        _captureStatus.update { nextCaptureStatus(it, event) }
+    }
+
+    /** [onCaptureEvent] on behalf of a capture loop, dropped once its session has been replaced. */
+    private fun captureEventIfCurrent(generation: Int, event: CaptureEvent) {
+        synchronized(captureSwapLock) {
+            if (captureGeneration.get() == generation) onCaptureEvent(event)
+        }
+    }
+
+    /**
      * Tear down one capture session. Runs in a `finally`, so cancellation and
      * exceptions release this session's AEC engine too — and compares the
      * generation before touching session-wide state: when this loop already
@@ -613,6 +733,8 @@ class AudioBridge(
      * and must never hold a lock the capture-restart path needs.
      */
     private fun endCaptureSession(generation: Int, aec: EchoCanceller?, record: AudioRecord?) {
+        // Whether the server-side mute flag has to be put back, see below
+        var reMuteOnServer = false
         synchronized(captureSwapLock) {
             if (captureGeneration.get() == generation) {
                 setCapturing(false)
@@ -622,8 +744,21 @@ class AudioBridge(
                 // a destroyed native handle.
                 aecRunning = false
                 echoReference.reset()
+                // The session is over. A whisper still marked as held must not
+                // carry into the next one: its targets are gone there, so the
+                // open microphone would speak to the whole channel
+                reMuteOnServer = whisperOpenedMute && _isMuted.value
+                whisperHeld = false
+                whisperOpenedMute = false
+                captureRebuildRequested = false
+                // A session that failed keeps its reason; a live one reports idle
+                val state = _captureStatus.value.state
+                if (state != CaptureState.IDLE && state != CaptureState.UNAVAILABLE) {
+                    onCaptureEvent(CaptureEvent.STOP_REQUESTED)
+                }
             }
         }
+        if (reMuteOnServer) tsClient.setInputMuted(true)
         try {
             aec?.close()
         } catch (_: Throwable) {}
@@ -641,10 +776,18 @@ class AudioBridge(
             != PackageManager.PERMISSION_GRANTED
         ) {
             Log.w(TAG, "Cannot start capture: RECORD_AUDIO permission is missing")
+            onCaptureEvent(CaptureEvent.PERMISSION_MISSING)
             return
         }
+        // The session creates its engine at the current level; an older
+        // request to re-create one has nothing left to do
+        aecRebuildRequested = false
+        captureRebuildRequested = false
 
-        val record = createAudioRecord() ?: return
+        val record = createAudioRecord() ?: run {
+            onCaptureEvent(CaptureEvent.DEVICE_FAILED)
+            return
+        }
         // Bump the generation and publish the new session as one atomic step
         // with respect to a stale session's cleanup (both take
         // captureSwapLock): the stale loop can no longer read "still current",
@@ -658,6 +801,10 @@ class AudioBridge(
             setCapturing(true)
             g
         }
+        // Announced after the bump: the replaced session's cleanup reports
+        // idle while it still matches the generation, and that must not land
+        // on top of this session's "starting"
+        onCaptureEvent(CaptureEvent.START_REQUESTED)
         captureScope = scope
         lastCaptureProgressAt = SystemClock.elapsedRealtime()
         requestAudioFocus()
@@ -671,15 +818,18 @@ class AudioBridge(
                 val buffer = ShortArray(FRAME_SIZE_SAMPLES)
                 val codec = encoder ?: run {
                     Log.e(TAG, "Cannot start capture: Opus encoder is not initialized")
+                    captureEventIfCurrent(generation, CaptureEvent.DEVICE_FAILED)
                     setCapturingIfCurrent(generation, false)
                     return@launch
                 }
                 var record = audioRecord ?: run {
                     Log.e(TAG, "Cannot start capture: AudioRecord missing")
+                    captureEventIfCurrent(generation, CaptureEvent.DEVICE_FAILED)
                     setCapturingIfCurrent(generation, false)
                     return@launch
                 }
                 ownedRecord = record
+                captureEventIfCurrent(generation, CaptureEvent.STARTED)
                 // Self-heal bookkeeping. The capture device can die under our
                 // feet — aggressive ROMs invalidate VOICE_COMMUNICATION records
                 // in the background, device switches leave stale handles. Read
@@ -698,8 +848,10 @@ class AudioBridge(
                 // coroutine and destroyed in the cleanup below. Creation failure
                 // (old .so without the JNI symbols, OOM) never blocks capture —
                 // the session runs without AEC and the next startCapture retries.
-                aec = try {
-                    val engine = EchoCanceller(SAMPLE_RATE, FRAME_SIZE_SAMPLES, AEC_TAIL_SAMPLES)
+                // Also used mid-session: the noise-suppression level cannot be
+                // changed on a live engine, so a change means a new engine.
+                fun createSessionAec(): EchoCanceller? = try {
+                    val engine = newEchoCanceller()
                     // Wire the reference feed only while this session still
                     // owns the mic. A start that was delayed past a newer
                     // session must not steal its wiring: this session's own
@@ -716,7 +868,7 @@ class AudioBridge(
                         }
                     }
                     if (owned) {
-                        Log.i(TAG, "Software AEC started (tail=${AEC_TAIL_MS}ms)")
+                        Log.i(TAG, "Software AEC started (tail=${AEC_TAIL_MS}ms, ns=$noiseSuppression)")
                         engine
                     } else {
                         Log.w(TAG, "Software AEC discarded: capture session was replaced during start")
@@ -740,6 +892,7 @@ class AudioBridge(
                     }
                     null
                 }
+                aec = createSessionAec()
                 val pcmOut = ByteArray(FRAME_SIZE_BYTES)
                 val aecFar = ShortArray(FRAME_SIZE_SAMPLES)
                 val aecOut = ShortArray(FRAME_SIZE_SAMPLES)
@@ -761,12 +914,14 @@ class AudioBridge(
                     recorderStopper.stopAndRelease(dead)
                     synchronized(captureSwapLock) {
                         if (audioRecord === dead) audioRecord = null
+                        if (captureGeneration.get() == generation) onCaptureEvent(CaptureEvent.REBUILD_REQUESTED)
                     }
                     delay(rebuildBackoffMs(consecutiveRebuilds))
                     if (captureGeneration.get() != generation || !_isCapturing.value || !isActive) return null
                     consecutiveRebuilds++
                     val fresh = createAudioRecord() ?: run {
                         Log.e(TAG, "Capture rebuild failed (attempt $consecutiveRebuilds); ending capture loop")
+                        captureEventIfCurrent(generation, CaptureEvent.DEVICE_FAILED)
                         setCapturingIfCurrent(generation, false)
                         return null
                     }
@@ -784,6 +939,7 @@ class AudioBridge(
                     zeroFrameStreak = 0
                     emptyReadStreak = 0
                     lastCaptureProgressAt = SystemClock.elapsedRealtime()
+                    captureEventIfCurrent(generation, CaptureEvent.RECOVERED)
                     Log.i(TAG, "Capture rebuilt (attempt $consecutiveRebuilds)")
                     return fresh
                 }
@@ -808,6 +964,22 @@ class AudioBridge(
                 var carry = 0
 
                 while (isActive && _isCapturing.value) {
+                    // The system silenced our microphone and has let go of it
+                    // again (mic privacy switch, a call that took the mic).
+                    // Some ROMs never revive a recorder that was silenced, so
+                    // the recorder is replaced rather than trusted. Waiting
+                    // out the silence itself is deliberate: nothing can be
+                    // recorded then anyway, and a rebuild in the middle of a
+                    // call would only fail.
+                    if (captureRebuildRequested) {
+                        captureRebuildRequested = false
+                        Log.i(TAG, "Replacing the recorder after the system released the microphone")
+                        if (!adoptRebuild(record)) {
+                            ownedRecord = null
+                            break
+                        }
+                        continue
+                    }
                     val wanted = FRAME_SIZE_SAMPLES - carry
                     val read = try {
                         record.read(buffer, carry, wanted)
@@ -889,6 +1061,26 @@ class AudioBridge(
                     // micGain (the filter converges best on raw samples) and
                     // before the send gate (mute only gates the encoder and
                     // must not starve the adaptive filter).
+                    //
+                    // The noise-suppression level changed while capturing: the
+                    // engine cannot be retuned in place, so it is replaced.
+                    if (aecRebuildRequested) {
+                        aecRebuildRequested = false
+                        val replacement = createSessionAec()
+                        if (replacement != null) {
+                            try {
+                                aec?.close()
+                            } catch (_: Throwable) {}
+                            aec = replacement
+                            aecFailStreak = 0
+                        } else {
+                            // The old engine stays in use. A failed creation
+                            // unwired the reference feed, so wire it back.
+                            synchronized(captureSwapLock) {
+                                if (captureGeneration.get() == generation) aecRunning = aec != null
+                            }
+                        }
+                    }
                     val engine = aec
                     if (engine != null) {
                         // Route change: the learned path and the reference
@@ -944,7 +1136,12 @@ class AudioBridge(
                     // transmitted; unaffected by mute (which only gates the
                     // encoder).
                     echoProbe.onMicFrame(buffer, SystemClock.elapsedRealtime() < farActiveUntil)
-                    if (!_isMuted.value && micGainFactor != 0f) {
+                    val permitted = transmitPermitted(
+                        muted = _isMuted.value,
+                        doNotDisturb = doNotDisturb,
+                        whisperHeld = whisperHeld,
+                    )
+                    if (permitted && micGainFactor != 0f) {
                         // Mic gain is applied before VAD and encode so "turn it up
                         // and be heard" behaves uniformly in both mic modes
                         val gain = micGainFactor
@@ -1026,6 +1223,8 @@ class AudioBridge(
 
     fun stopCapture() {
         setCapturing(false)
+        onCaptureEvent(CaptureEvent.STOP_REQUESTED)
+        captureRebuildRequested = false
         captureJob?.cancel()
         captureJob = null
         focusRetryJob?.cancel()
@@ -1705,6 +1904,57 @@ class AudioBridge(
         tsClient.setInputMuted(newState)
     }
 
+    /**
+     * Do not disturb. While it is on, no microphone mode transmits — see
+     * [transmitPermitted]. It outlives capture sessions: the caller decides
+     * when the status ends and re-applies it after a reconnect.
+     */
+    fun setDoNotDisturb(enabled: Boolean) {
+        doNotDisturb = enabled
+    }
+
+    /**
+     * A push-to-whisper hold. While held, the capture loop transmits even
+     * though the mute flag is set (see [transmitPermitted]) and the server is
+     * told the microphone is open for the duration — otherwise the whisper
+     * targets see a muted client talking. Releasing puts the flag back on the
+     * server. The whisper targets themselves are the caller's business: they
+     * have to be in place before the hold and be cleared after the release.
+     *
+     * A hold never survives its capture session: it is dropped when the
+     * session ends, so a whisper can never leak into the next one.
+     */
+    fun setWhisperHeld(held: Boolean) {
+        if (whisperHeld == held) return
+        whisperHeld = held
+        if (held) {
+            whisperOpenedMute = _isMuted.value
+            if (whisperOpenedMute) tsClient.setInputMuted(false)
+        } else {
+            if (whisperOpenedMute && _isMuted.value) tsClient.setInputMuted(true)
+            whisperOpenedMute = false
+        }
+    }
+
+    /** Sets the noise-suppression level; a running capture session replaces its engine. */
+    fun setNoiseSuppression(level: NoiseSuppression) {
+        if (noiseSuppression == level) return
+        noiseSuppression = level
+        aecRebuildRequested = true
+    }
+
+    /**
+     * The echo canceller for a capture session, at the configured
+     * noise-suppression level. A library older than the level-aware
+     * constructor always ran at [NoiseSuppression.HIGH], so falling back to
+     * it is exact whenever that is the level.
+     */
+    private fun newEchoCanceller(): EchoCanceller = try {
+        EchoCanceller(SAMPLE_RATE, FRAME_SIZE_SAMPLES, AEC_TAIL_SAMPLES, noiseSuppression.nsLevel)
+    } catch (_: UnsatisfiedLinkError) {
+        EchoCanceller(SAMPLE_RATE, FRAME_SIZE_SAMPLES, AEC_TAIL_SAMPLES)
+    }
+
     fun setOutputMuted(muted: Boolean) {
         _isOutputMuted.value = muted
         // When output is muted, clear all queued audio so nothing plays
@@ -1728,6 +1978,14 @@ class AudioBridge(
                 Log.w(TAG, "Audio device callback unregistration failed", t)
             }
             deviceCallbackRegistered = false
+        }
+        if (recordingCallbackRegistered) {
+            recordingCallbackRegistered = false
+            try {
+                audioManager.unregisterAudioRecordingCallback(recordingCallback)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Audio recording callback unregistration failed", t)
+            }
         }
         playbackJob?.cancel()
         playbackJob = null

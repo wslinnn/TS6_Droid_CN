@@ -233,6 +233,11 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         avatarCache = AvatarCache(applicationContext.cacheDir)
         audioBridge = AudioBridge(applicationContext, tsClient)
         audioBridge.initialize()
+        // The echo canceller reads the level when a capture session creates
+        // its engine, so a change while talking is applied by the bridge itself
+        serviceScope.launch {
+            SettingsStore(applicationContext).noiseSuppression.collect { audioBridge.setNoiseSuppression(it) }
+        }
         qualityMonitor = QualityMonitor(tsClient) {
             serviceScope.launch { forceImmediateReconnect() }
         }
