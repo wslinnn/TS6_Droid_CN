@@ -1495,22 +1495,40 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeFileManager() {
+        fileRefreshJob?.cancel()
+        _fileManagerLoading.value = false
         _fileManagerOpen.value = false
         _currentFilePath.value = "/"
         _fileList.value = emptyList()
     }
 
+    /** 在途的目录请求。新请求会取消它，免得旧目录的响应后到，覆盖掉当前目录。 */
+    private var fileRefreshJob: Job? = null
+
     fun refreshFileList() {
+        // 文件操作后的延迟刷新也会走到这里，面板关着就不必请求
+        if (!_fileManagerOpen.value) return
+        fileRefreshJob?.cancel()
         val client = tsClient ?: run { Log.w(TAG, "refreshFileList: tsClient is null"); return }
         val channelId = currentChannelId()
         if (channelId == 0L) { Log.w(TAG, "refreshFileList: channelId is 0"); return }
-        Log.d(TAG, "refreshFileList: channelId=$channelId path=${_currentFilePath.value}")
+        val path = _currentFilePath.value
+        Log.d(TAG, "refreshFileList: channelId=$channelId path=$path")
         _fileManagerLoading.value = true
-        viewModelScope.launch {
-            val files = client.listFiles(channelId, _currentFilePath.value)
-            Log.d(TAG, "refreshFileList: got ${files?.size ?: "null"} files")
-            _fileList.value = files ?: emptyList()
-            _fileManagerLoading.value = false
+        fileRefreshJob = viewModelScope.launch {
+            try {
+                val files = client.listFiles(channelId, path)
+                Log.d(TAG, "refreshFileList: got ${files?.size ?: "null"} files for $path")
+                // 等待期间请求可能已被更新的刷新取代，面板可能已关闭，连接或所在频道可能已变：
+                // 任何一项不成立，这份响应就是过期的，不写回
+                if (!isActive || tsClient !== client || currentChannelId() != channelId ||
+                    _currentFilePath.value != path || !_fileManagerOpen.value
+                ) return@launch
+                _fileList.value = files ?: emptyList()
+            } finally {
+                // 被取消的请求不碰加载状态，它已归接手的新请求管
+                if (isActive) _fileManagerLoading.value = false
+            }
         }
     }
 
