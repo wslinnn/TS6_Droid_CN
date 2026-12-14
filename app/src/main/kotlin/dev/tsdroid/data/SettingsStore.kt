@@ -4,10 +4,13 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.tsdroid.bridge.MicMode
+import dev.tsdroid.bridge.NoiseSuppression
 import dev.tsdroid.bridge.VadGate
+import dev.tsdroid.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -25,6 +28,12 @@ private val KEY_PTT_MODE = booleanPreferencesKey("ptt_mode")
 private val KEY_MIC_MODE = stringPreferencesKey("mic_mode")
 private val KEY_VAD_THRESHOLD_DB = floatPreferencesKey("vad_threshold_db")
 private val KEY_DEFAULT_NICKNAME = stringPreferencesKey("default_nickname")
+private val KEY_KEEP_ALIVE = booleanPreferencesKey("keep_alive")
+private val KEY_NOISE_SUPPRESSION = stringPreferencesKey("noise_suppression")
+private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+private val KEY_THEME_ACCENT = intPreferencesKey("theme_accent")
+private val KEY_THEME_RADIUS = intPreferencesKey("theme_radius")
+private val KEY_REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
 
 class SettingsStore(private val context: Context) {
 
@@ -114,5 +123,69 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setVadThresholdDb(db: Float) {
         context.settingsDataStore.edit { it[KEY_VAD_THRESHOLD_DB] = db }
+    }
+
+    // Default on: this is a voice client, and a call that ends because the
+    // system reclaimed the process is the worse surprise
+    val keepAlive: Flow<Boolean> = context.settingsDataStore.data
+        .map { it[KEY_KEEP_ALIVE] ?: true }
+
+    suspend fun setKeepAlive(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_KEEP_ALIVE] = enabled }
+    }
+
+    /** Noise-suppression strength of the software echo canceller. */
+    val noiseSuppression: Flow<NoiseSuppression> = context.settingsDataStore.data
+        .map { NoiseSuppression.from(it[KEY_NOISE_SUPPRESSION]) }
+
+    suspend fun setNoiseSuppression(level: NoiseSuppression) {
+        context.settingsDataStore.edit { it[KEY_NOISE_SUPPRESSION] = level.toRaw() }
+    }
+
+    val themeMode: Flow<ThemeMode> = context.settingsDataStore.data
+        .map { ThemeMode.from(it[KEY_THEME_MODE]) }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.settingsDataStore.edit { it[KEY_THEME_MODE] = mode.toRaw() }
+    }
+
+    /**
+     * Accent color as ARGB. [ACCENT_FROM_WALLPAPER] means the theme takes its
+     * color from the wallpaper instead, which is the default.
+     */
+    val accentColor: Flow<Int> = context.settingsDataStore.data
+        .map { it[KEY_THEME_ACCENT] ?: ACCENT_FROM_WALLPAPER }
+
+    suspend fun setAccentColor(argb: Int) {
+        context.settingsDataStore.edit { it[KEY_THEME_ACCENT] = argb }
+    }
+
+    /**
+     * Corner radius of the theme's medium shape, in dp; the other shapes scale
+     * with it. Values outside the allowed range read as the nearest bound.
+     */
+    val cornerRadiusDp: Flow<Int> = context.settingsDataStore.data
+        .map { (it[KEY_THEME_RADIUS] ?: DEFAULT_CORNER_RADIUS_DP).coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP) }
+
+    suspend fun setCornerRadiusDp(dp: Int) {
+        context.settingsDataStore.edit { it[KEY_THEME_RADIUS] = dp.coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP) }
+    }
+
+    /** Drops animations that are decoration only; navigation and state changes stay. */
+    val reducedMotion: Flow<Boolean> = context.settingsDataStore.data
+        .map { it[KEY_REDUCED_MOTION] ?: false }
+
+    suspend fun setReducedMotion(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_REDUCED_MOTION] = enabled }
+    }
+
+    companion object {
+        /** Sentinel for "take the accent from the wallpaper"; not a usable color. */
+        const val ACCENT_FROM_WALLPAPER = 0
+
+        /** Material 3's default medium radius, so the default look is unchanged. */
+        const val DEFAULT_CORNER_RADIUS_DP = 12
+        const val MIN_CORNER_RADIUS_DP = 0
+        const val MAX_CORNER_RADIUS_DP = 24
     }
 }
