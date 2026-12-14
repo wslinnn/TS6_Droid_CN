@@ -2,10 +2,15 @@ package dev.tsdroid.bridge
 
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class TransferWaitersTest {
@@ -91,5 +96,69 @@ class TransferWaitersTest {
         assertEquals(32, all.size)
         assertTrue(waiters.complete(1L, "/same", byteArrayOf(1)))
         assertTrue(all.all { it.isCompleted })
+    }
+
+    @Test
+    fun `the answer is handed to the waiting caller`() = runBlocking {
+        val waiters = TransferWaiters<ByteArray>()
+        val waiter = waiters.register(1L, "/a.png")
+        val caller = async {
+            waiters.await(1L, "/a.png", waiter, timeoutMs = 60_000) { fail("nothing failed") }
+        }
+        yield()
+
+        assertTrue(waiters.complete(1L, "/a.png", byteArrayOf(5)))
+
+        assertEquals(5, caller.await()!!.first().toInt())
+    }
+
+    @Test
+    fun `a timeout is a null, nothing is reported and the waiter is gone`() = runBlocking {
+        val waiters = TransferWaiters<ByteArray>()
+        val waiter = waiters.register(1L, "/a.png")
+
+        val answer = waiters.await(1L, "/a.png", waiter, timeoutMs = 20) { fail("nothing failed") }
+
+        assertNull(answer)
+        // A late answer has nobody left to reach
+        assertFalse(waiters.complete(1L, "/a.png", byteArrayOf(1)))
+    }
+
+    @Test
+    fun `a failed transfer is a null with the failure reported`() = runBlocking {
+        val waiters = TransferWaiters<ByteArray>()
+        val waiter = waiters.register(1L, "/a.png")
+        var reported: Exception? = null
+        val caller = async {
+            waiters.await(1L, "/a.png", waiter, timeoutMs = 60_000) { reported = it }
+        }
+        yield()
+
+        assertTrue(waiters.fail(1L, "/a.png", Refused()))
+
+        assertNull(caller.await())
+        assertTrue(reported is Refused)
+    }
+
+    @Test
+    fun `a cancelled caller gets the cancellation instead of a null`() = runBlocking {
+        val waiters = TransferWaiters<ByteArray>()
+        val waiter = waiters.register(1L, "/a.png")
+        var reported: Exception? = null
+        var carriedOn = false
+        val caller = launch {
+            waiters.await(1L, "/a.png", waiter, timeoutMs = 60_000) { reported = it }
+            carriedOn = true
+        }
+        // Lets the caller reach its suspension point
+        yield()
+
+        caller.cancelAndJoin()
+
+        // Neither a null that looks like an answer, nor a failure to log
+        assertTrue(caller.isCancelled)
+        assertFalse(carriedOn)
+        assertNull(reported)
+        assertFalse(waiters.complete(1L, "/a.png", byteArrayOf(1)))
     }
 }

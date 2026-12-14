@@ -1,6 +1,8 @@
 package dev.tsdroid.bridge
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Pending native file transfers, keyed by (channelId, path).
@@ -82,6 +84,35 @@ class TransferWaiters<T : Any> {
             waiters.remove(k)
             dropPathChannelLocked(channelId, path)
         }
+    }
+
+    /**
+     * Waits for the answer to [waiter] and removes it again, whatever ends
+     * the wait. Null means the timeout ran out, or the transfer failed — a
+     * failure goes to [onFailure] first (the connection going away arrives
+     * the same way, see [reset]).
+     *
+     * Cancelling the caller is neither: the cancellation is passed on, so a
+     * cancelled coroutine never carries on with a null that looks like an
+     * answer.
+     */
+    suspend fun await(
+        channelId: Long,
+        path: String,
+        waiter: CompletableDeferred<T>,
+        timeoutMs: Long,
+        onFailure: (Exception) -> Unit,
+    ): T? = try {
+        withTimeoutOrNull(timeoutMs) { waiter.await() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        onFailure(e)
+        null
+    } finally {
+        // Removes only this caller: a sibling waiter for the same
+        // (channel, path) must survive our timeout
+        remove(channelId, path, waiter)
     }
 
     private fun finish(channelId: Long, path: String, action: (CompletableDeferred<T>) -> Unit): Boolean {

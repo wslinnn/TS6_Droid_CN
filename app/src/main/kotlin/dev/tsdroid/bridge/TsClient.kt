@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
@@ -1022,15 +1021,8 @@ class TsClient {
             downloadWaiters.remove(channelId, path, waiter)
             return null
         }
-        return try {
-            withTimeoutOrNull(10_000) { waiter.await() }
-        } catch (e: Exception) {
-            Log.w(TAG, "downloadFile await failed for $path", e)
-            null
-        } finally {
-            // Removes only this caller: a sibling waiter for the same
-            // (channel, path) must survive our timeout
-            downloadWaiters.remove(channelId, path, waiter)
+        return downloadWaiters.await(channelId, path, waiter, timeoutMs = 10_000) {
+            Log.w(TAG, "downloadFile await failed for $path", it)
         }
     }
 
@@ -1051,13 +1043,8 @@ class TsClient {
             fileListWaiters.remove(channelId, path, waiter)
             return null
         }
-        return try {
-            withTimeoutOrNull(5_000) { waiter.await() }
-        } catch (e: Exception) {
-            Log.w(TAG, "listFiles await failed for $path", e)
-            null
-        } finally {
-            fileListWaiters.remove(channelId, path, waiter)
+        return fileListWaiters.await(channelId, path, waiter, timeoutMs = 5_000) {
+            Log.w(TAG, "listFiles await failed for $path", it)
         }
     }
 
@@ -1120,15 +1107,10 @@ class TsClient {
             uploadWaiters.remove(channelId, path, waiter)
             return false
         }
-        return try {
-            // 30s upload budget: a fast rejection is delivered as an event,
-            // but a timeout is this caller's own business
-            withTimeoutOrNull(30_000) { waiter.await() }
-        } catch (e: Exception) {
-            Log.w(TAG, "uploadFile await failed for $path", e)
-            false
-        } finally {
-            uploadWaiters.remove(channelId, path, waiter)
+        // 30s upload budget: a fast rejection is delivered as an event,
+        // but a timeout is this caller's own business
+        return uploadWaiters.await(channelId, path, waiter, timeoutMs = 30_000) {
+            Log.w(TAG, "uploadFile await failed for $path", it)
         } ?: false
     }
 
