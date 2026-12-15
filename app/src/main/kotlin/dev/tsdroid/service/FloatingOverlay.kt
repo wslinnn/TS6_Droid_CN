@@ -280,7 +280,11 @@ class FloatingOverlay<H>(
         tsClient.state.onEach { state ->
             connected = state == ConnectionState.CONNECTED
             updateChannelName()
-            updateVisibility()
+            // Judged one turn later: the service answers the same state
+            // change, and a drop makes it start the retry loop. Taking the
+            // drop for the end of the session a moment before that loop
+            // exists would send the window out and back on every drop.
+            handler.post { updateVisibility() }
         }.launchIn(scope)
 
         tsClient.users.onEach {
@@ -369,6 +373,14 @@ class FloatingOverlay<H>(
     private fun updateVisibility() {
         val wanted = !appInForeground && enabledNow && hasPermission() && isSessionLive()
         if (wanted) show() else hide()
+    }
+
+    /**
+     * Something the visibility depends on changed without the window hearing
+     * of it: the service has just started or ended a retry loop.
+     */
+    fun refreshVisibility() {
+        updateVisibility()
     }
 
     /** The screen changed orientation: put the window back inside it and docked. */

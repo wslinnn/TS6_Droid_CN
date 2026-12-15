@@ -278,9 +278,10 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             chat = chat,
             overlayEnabled = SettingsStore(applicationContext).enableFloatingWindow,
             language = SettingsStore(applicationContext).language,
-            // Live: connected, or on its way back in a drop's retry loop
+            // Live: connected, or on its way back — connecting, the native
+            // layer's own reconnect, or a drop's retry loop
             isSessionLive = {
-                !isStopping && (tsClient.isConnected || reconnectJob?.isActive == true)
+                isSessionLive(tsClient.state.value, reconnectJob?.isActive == true, isStopping)
             },
             onDisconnect = { disconnect() },
         )
@@ -764,6 +765,9 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             DropAction.CLOSE -> _sessionClosed.value = true
             DropAction.RETRY -> startReconnectLoop(lastChannelId)
         }
+        // The window follows the connection state; whether the session goes
+        // on is settled here, a moment after the drop reached the window
+        if (::floatingOverlay.isInitialized) floatingOverlay.refreshVisibility()
     }
 
     /**

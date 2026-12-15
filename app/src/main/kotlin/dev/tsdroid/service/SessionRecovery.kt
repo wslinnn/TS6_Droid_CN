@@ -1,5 +1,6 @@
 package dev.tsdroid.service
 
+import dev.tslib.ConnectionState
 import kotlinx.coroutines.delay
 
 /** What the service does when the connection reports that it is down. */
@@ -31,6 +32,18 @@ internal fun dropAction(
     stopping || !reconnectEnabled -> DropAction.CLOSE
     else -> DropAction.RETRY
 }
+
+/**
+ * Whether the session is still going, as the floating window needs to know
+ * it: the window stays up for a session that is connected or on its way back
+ * — connecting, the native layer's own reconnect after a short drop, or the
+ * retry loop of a longer one. It goes only when the session is really over:
+ * the service stopping, or a drop nobody retries.
+ *
+ * @param reconnectActive whether the service's retry loop is running
+ */
+internal fun isSessionLive(state: Int, reconnectActive: Boolean, stopping: Boolean): Boolean =
+    !stopping && (state != ConnectionState.DISCONNECTED || reconnectActive)
 
 /** How the retry loop after a drop ended. */
 internal enum class ReconnectOutcome {

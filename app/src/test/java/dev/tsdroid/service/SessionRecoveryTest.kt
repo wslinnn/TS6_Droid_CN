@@ -1,5 +1,6 @@
 package dev.tsdroid.service
 
+import dev.tslib.ConnectionState
 import dev.tsdroid.service.DropAction.CLOSE
 import dev.tsdroid.service.DropAction.NOT_A_DROP
 import dev.tsdroid.service.DropAction.RETRY
@@ -11,6 +12,7 @@ import dev.tsdroid.service.RejoinStep.MOVE
 import dev.tsdroid.service.RejoinStep.WAIT
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,6 +36,27 @@ class SessionRecoveryTest {
     fun `a connect that never came up is not a drop`() {
         assertEquals(NOT_A_DROP, dropAction(sessionWasUp = false, reconnectEnabled = true, stopping = false))
         assertEquals(NOT_A_DROP, dropAction(sessionWasUp = false, reconnectEnabled = false, stopping = false))
+    }
+
+    @Test
+    fun `a connection on its way back keeps the session live for the floating window`() {
+        // Connected, connecting, and the native layer's own reconnect after a short drop
+        for (state in listOf(ConnectionState.CONNECTED, ConnectionState.CONNECTING, ConnectionState.RECONNECTING)) {
+            assertTrue(isSessionLive(state, reconnectActive = false, stopping = false))
+        }
+    }
+
+    @Test
+    fun `a drop that is being retried keeps the window up, one that is not does not`() {
+        assertTrue(isSessionLive(ConnectionState.DISCONNECTED, reconnectActive = true, stopping = false))
+        assertFalse(isSessionLive(ConnectionState.DISCONNECTED, reconnectActive = false, stopping = false))
+    }
+
+    @Test
+    fun `a stopping service has no live session whatever the connection says`() {
+        for (state in listOf(ConnectionState.CONNECTED, ConnectionState.RECONNECTING, ConnectionState.DISCONNECTED)) {
+            assertFalse(isSessionLive(state, reconnectActive = true, stopping = true))
+        }
     }
 
     @Test
