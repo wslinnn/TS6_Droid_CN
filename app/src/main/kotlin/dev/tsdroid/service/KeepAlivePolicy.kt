@@ -90,6 +90,20 @@ object KeepAlivePolicy {
     }
 
     /**
+     * Whether the session on disk was alive recently enough to be worth
+     * bringing back.
+     *
+     * [lastHeartbeatMs] is the last time the session was known to be up, not
+     * when the snapshot was written: the snapshot is only rewritten when the
+     * channel changes, so a long call in one channel has an old file and a
+     * fresh heartbeat. A session that was last alive more than
+     * [SNAPSHOT_MAX_AGE_MS] ago is one from another day, not a call that was
+     * interrupted — restoring it would dial a server the user left long ago.
+     */
+    fun isFresh(lastHeartbeatMs: Long, nowMs: Long): Boolean =
+        lastHeartbeatMs > 0L && nowMs - lastHeartbeatMs <= SNAPSHOT_MAX_AGE_MS
+
+    /**
      * The name of an [ApplicationExitInfo] reason, for the log. Reasons this
      * version does not know are printed as their number.
      */
@@ -125,6 +139,9 @@ object KeepAlivePolicy {
      * happened, and is the whole recovery when something did.
      */
     const val TASK_REMOVED_DELAY_MS = 30_000L
+
+    /** How old a session on disk may be, measured from its last heartbeat, and still be restored. */
+    const val SNAPSHOT_MAX_AGE_MS = 60 * 60_000L
 
     const val MIN_RETRY_MS = 60_000L
     const val MAX_RETRY_MS = 5 * 60_000L

@@ -112,6 +112,20 @@ class KeepAlivePolicyTest {
     }
 
     @Test
+    fun `a session alive within the hour is worth restoring, an old one is not`() {
+        assertTrue(KeepAlivePolicy.isFresh(now - 60_000L, now))
+        assertTrue(KeepAlivePolicy.isFresh(now - KeepAlivePolicy.SNAPSHOT_MAX_AGE_MS, now))
+        assertFalse(KeepAlivePolicy.isFresh(now - KeepAlivePolicy.SNAPSHOT_MAX_AGE_MS - 1, now))
+        // No heartbeat at all: nothing is known to have been running
+        assertFalse(KeepAlivePolicy.isFresh(0L, now))
+    }
+
+    @Test
+    fun `a heartbeat from the future does not read as stale`() {
+        assertTrue(KeepAlivePolicy.isFresh(now + 5 * 60_000L, now))
+    }
+
+    @Test
     fun `an exit reason is named when it is known and numbered otherwise`() {
         assertEquals("low_memory", KeepAlivePolicy.exitReasonName(ApplicationExitInfo.REASON_LOW_MEMORY))
         assertEquals("user_requested", KeepAlivePolicy.exitReasonName(ApplicationExitInfo.REASON_USER_REQUESTED))

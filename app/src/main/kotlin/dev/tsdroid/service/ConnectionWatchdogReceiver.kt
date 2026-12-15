@@ -47,11 +47,12 @@ class ConnectionWatchdogReceiver : BroadcastReceiver() {
                 val enabled = SettingsStore(app).keepAlive.first()
                 val stats = KeepAliveStats.open(app)
                 val attempts = stats.resumeAttempts()
+                val fresh = KeepAlivePolicy.isFresh(stats.lastHeartbeatAt, System.currentTimeMillis())
                 val busy = TsConnectionService.instance?.isSessionBusy == true
-                when (KeepAlivePolicy.decide(enabled, store.exists(), busy, attempts)) {
+                when (KeepAlivePolicy.decide(enabled, store.exists() && fresh, busy, attempts)) {
                     KeepAlivePolicy.Action.CANCEL -> {
-                        // Switched off: what is left of the session goes with the switch
-                        if (!enabled) store.clear()
+                        // Switched off, or a session from another day: what is left on disk goes
+                        store.clear()
                         KeepAliveScheduler.cancel(app)
                     }
                     KeepAlivePolicy.Action.REARM ->

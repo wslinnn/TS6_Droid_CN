@@ -53,10 +53,13 @@ class KeepAliveStatsTest {
     @Test
     fun `a session ended on purpose is not a kill`() {
         stats().recordHeartbeat(1_000L)
+        assertEquals(1_000L, stats().lastHeartbeatAt)
         stats().recordCleanShutdown(2_000L)
 
         assertFalse(stats().beginProcess(snapshotExists = true, now = 3_000L))
         assertEquals(0, stats().uncleanKills)
+        // The silence after it has no heartbeat to measure
+        assertEquals(0L, stats().lastHeartbeatAt)
     }
 
     @Test

@@ -62,6 +62,9 @@ class KeepAliveStats internal constructor(
         memory.putLong(KEY_LAST_HEARTBEAT, now)
     }
 
+    /** When the session on disk was last known to be up, 0 when it never got that far. */
+    val lastHeartbeatAt: Long get() = memory.getLong(KEY_LAST_HEARTBEAT)
+
     /** The user ended the session on purpose: the silence that follows is not a kill. */
     fun recordCleanShutdown(now: Long = System.currentTimeMillis()) {
         memory.putLong(KEY_CLEAN_SHUTDOWN, now)

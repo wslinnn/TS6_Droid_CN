@@ -1122,6 +1122,12 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
                     return@launch
                 }
                 val snapshot = withContext(Dispatchers.IO) { snapshots.load() } ?: return@launch
+                // A session that went quiet long ago is not a call that was interrupted
+                if (!KeepAlivePolicy.isFresh(keepAliveStats.lastHeartbeatAt, System.currentTimeMillis())) {
+                    Log.i(TAG, "Session snapshot is older than ${KeepAlivePolicy.SNAPSHOT_MAX_AGE_MS / 60_000} minutes; not restoring it")
+                    clearRecovery()
+                    return@launch
+                }
                 val attempts = keepAliveStats.resumeAttempts()
                 if (attempts >= KeepAlivePolicy.MAX_RESUME_ATTEMPTS) {
                     Log.w(TAG, "Resume budget exhausted after $attempts attempts; closing session")
