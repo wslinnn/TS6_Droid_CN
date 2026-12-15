@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageResult
 import coil.request.SuccessResult
 import dev.tsdroid.background.CustomBackgroundManager
+import dev.tsdroid.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -197,9 +199,10 @@ fun AnimeBackground(enabled: Boolean) {
     val url = AnimeWallpaperState.currentUrl.value
 
     var imageLoaded by remember { mutableStateOf(false) }
+    val reducedMotion = LocalReducedMotion.current
     val imageAlpha by animateFloatAsState(
         targetValue = if (imageLoaded) 1f else 0f,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 600),
         label = "bgFadeIn",
     )
 

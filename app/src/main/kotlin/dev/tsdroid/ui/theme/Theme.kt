@@ -1,16 +1,26 @@
 package dev.tsdroid.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.tsdroid.data.SettingsStore
 import kotlin.math.roundToInt
 
 private val AppTypography = Typography(
@@ -170,21 +180,103 @@ fun generateColorScheme(seed: Color, isDark: Boolean): androidx.compose.material
     }
 }
 
+/** The seed the app has always used when neither the wallpaper nor a chosen accent gives one. */
+private val DEFAULT_SEED = Color(0xFF6750A4)
+
+/**
+ * The accent colors the user can pick in place of the wallpaper's own, as
+ * ARGB. Purple is the app's default seed; the others are the four the
+ * reference palette offers (blue, teal, rose).
+ */
+val ACCENT_PRESETS: List<Int> = listOf(
+    0xFF6750A4.toInt(),
+    0xFF1765DE.toInt(),
+    0xFF007466.toInt(),
+    0xFFB9365C.toInt(),
+)
+
+/**
+ * The accent a stored setting stands for, or null when the theme follows the
+ * wallpaper's own color. A value that is not one of [ACCENT_PRESETS] is
+ * treated the same as "follow the wallpaper", never as a crash.
+ */
+fun accentColorFor(stored: Int): Color? =
+    if (stored == SettingsStore.ACCENT_FROM_WALLPAPER) {
+        null
+    } else {
+        ACCENT_PRESETS.firstOrNull { it == stored }?.let { Color(it) }
+    }
+
+/** The corner radii of the five shape sizes, all in dp. */
+data class ShapeRadii(
+    val extraSmall: Int,
+    val small: Int,
+    val medium: Int,
+    val large: Int,
+    val extraLarge: Int,
+)
+
+/**
+ * The shape sizes for the one medium radius the user picks. The other sizes
+ * scale with it from Material's default set (4, 8, 12, 16, 28 dp), so the
+ * default radius of 12 dp reproduces Material's shapes exactly.
+ */
+fun shapeRadiiFor(radiusDp: Int): ShapeRadii {
+    val medium = radiusDp.coerceIn(SettingsStore.MIN_CORNER_RADIUS_DP, SettingsStore.MAX_CORNER_RADIUS_DP)
+    fun scaled(base: Int): Int = (base * medium / 12.0).roundToInt()
+    return ShapeRadii(
+        extraSmall = scaled(4),
+        small = scaled(8),
+        medium = medium,
+        large = scaled(16),
+        extraLarge = scaled(28),
+    )
+}
+
+private fun materialShapes(radiusDp: Int): Shapes {
+    val radii = shapeRadiiFor(radiusDp)
+    return Shapes(
+        extraSmall = RoundedCornerShape(radii.extraSmall.dp),
+        small = RoundedCornerShape(radii.small.dp),
+        medium = RoundedCornerShape(radii.medium.dp),
+        large = RoundedCornerShape(radii.large.dp),
+        extraLarge = RoundedCornerShape(radii.extraLarge.dp),
+    )
+}
+
+/** True when the user switched off decoration-only animation in the settings. */
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
 @Composable
 fun TsDroidTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     seedColor: Color? = null,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (seedColor != null) {
-        generateColorScheme(seedColor, darkTheme)
-    } else {
-        generateColorScheme(Color(0xFF6750A4), darkTheme)
-    }
+    val context = LocalContext.current
+    val settings = remember(context) { SettingsStore(context) }
+    val mode by settings.themeMode.collectAsState(initial = ThemeMode.SYSTEM)
+    val accent by settings.accentColor.collectAsState(initial = SettingsStore.ACCENT_FROM_WALLPAPER)
+    val cornerRadiusDp by settings.cornerRadiusDp.collectAsState(initial = SettingsStore.DEFAULT_CORNER_RADIUS_DP)
+    val reducedMotion by settings.reducedMotion.collectAsState(initial = false)
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AppTypography,
-        content = content,
-    )
+    val dark = when (mode) {
+        ThemeMode.SYSTEM -> darkTheme
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    // A chosen accent wins over the wallpaper; with none the wallpaper's own
+    // color seeds the scheme, and with neither the default purple does
+    val seed = accentColorFor(accent) ?: seedColor ?: DEFAULT_SEED
+    val colorScheme = remember(seed, dark) { generateColorScheme(seed, dark) }
+    val shapes = remember(cornerRadiusDp) { materialShapes(cornerRadiusDp) }
+
+    CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = AppTypography,
+            shapes = shapes,
+            content = content,
+        )
+    }
 }

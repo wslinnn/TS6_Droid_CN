@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
+import dev.tsdroid.ui.theme.LocalReducedMotion
 
 /**
  * 悬浮玻璃底板色（bar 与 trailing 圆钮共用）：API 31+ 走实时背板模糊时只
@@ -111,6 +113,7 @@ fun FloatingTabBar(
 ) {
     if (items.isEmpty()) return
     val dark = isSystemInDarkTheme()
+    val reducedMotion = LocalReducedMotion.current
 
     BoxWithConstraints(
         modifier = modifier
@@ -124,7 +127,7 @@ fun FloatingTabBar(
         val pillInset = 6.dp
         val pillOffset by animateDpAsState(
             targetValue = slotWidth * selectedIndex + pillInset,
-            animationSpec = spring(
+            animationSpec = if (reducedMotion) snap() else spring(
                 dampingRatio = 0.72f,
                 stiffness = Spring.StiffnessMediumLow,
             ),
@@ -184,12 +187,12 @@ fun FloatingTabBar(
                         val tint by animateColorAsState(
                             targetValue = if (selected) contentColor
                             else contentColor.copy(alpha = 0.72f),
-                            animationSpec = tween(durationMillis = 200),
+                            animationSpec = if (reducedMotion) snap() else tween(durationMillis = 200),
                             label = "floatingTabTint$index",
                         )
                         val iconScale by animateFloatAsState(
                             targetValue = if (selected) 1.08f else 1f,
-                            animationSpec = spring(
+                            animationSpec = if (reducedMotion) snap() else spring(
                                 dampingRatio = 0.6f,
                                 stiffness = Spring.StiffnessMedium,
                             ),
