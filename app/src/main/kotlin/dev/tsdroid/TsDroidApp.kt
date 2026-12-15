@@ -1,11 +1,20 @@
 package dev.tsdroid
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import dev.tsdroid.data.SessionSnapshotStore
 import dev.tsdroid.han.R
+import dev.tsdroid.service.KeepAlivePolicy
+import dev.tsdroid.service.KeepAliveStats
+import dev.tsdroid.service.TsConnectionService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 
 class TsDroidApp : Application() {
@@ -35,9 +44,13 @@ class TsDroidApp : Application() {
             (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0,
         )
         createNotificationChannels()
+        notePreviousProcessEnd()
         registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 startedActivities++
+                // Back on screen: a session rebuilt in the background gets
+                // back what only the foreground is allowed
+                TsConnectionService.instance?.onAppForeground()
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
@@ -68,6 +81,34 @@ class TsDroidApp : Application() {
                 )
             }
             previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    /**
+     * Keep-alive bookkeeping, off the main thread. If a session was supposed
+     * to be running when this process started, the one before it was ended
+     * by the system rather than by the user; the system's own account of
+     * why goes into the in-app log next to ours.
+     */
+    private fun notePreviousProcessEnd() {
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val stats = KeepAliveStats.open(this@TsDroidApp)
+                val snapshotExists = SessionSnapshotStore(this@TsDroidApp).exists()
+                stats.beginProcess(snapshotExists = snapshotExists)
+                if (snapshotExists && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val last = getSystemService(ActivityManager::class.java)
+                        .getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()
+                    if (last != null) {
+                        dev.tsdroid.data.AppLog.i(
+                            "KeepAlive",
+                            "Previous process ended with a session live: " +
+                                "reason=${KeepAlivePolicy.exitReasonName(last.reason)}, status=${last.status}, " +
+                                "importance=${last.importance}, at=${last.timestamp}",
+                        )
+                    }
+                }
+            }.onFailure { dev.tsdroid.data.AppLog.w("TsDroidApp", "Keep-alive bookkeeping failed", it) }
         }
     }
 

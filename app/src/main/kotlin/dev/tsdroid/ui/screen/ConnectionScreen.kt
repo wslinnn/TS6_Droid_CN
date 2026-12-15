@@ -163,7 +163,9 @@ fun ConnectionScreen(
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         permissionLauncher.launch(permissions.toTypedArray())
-        viewModel.resumeExistingConnection(onConnected)
+        if (!viewModel.resumeExistingConnection(onConnected)) {
+            viewModel.resumeInterruptedSession(onConnected)
+        }
     }
 
     LaunchedEffect(autoReconnect) {
