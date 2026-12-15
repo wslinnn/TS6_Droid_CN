@@ -449,9 +449,9 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 // `User.equals` includes the talk flag, so this flow emits on
                 // every talk start/stop — several times a second in a busy
-                // channel. Only roster changes need the avatar, per-user audio
-                // and legacy-merge passes below; the speaking indicator is
-                // carried by the patched list downstream.
+                // channel. Only roster changes need the avatar and per-user
+                // audio passes below; the speaking indicator is carried by the
+                // patched list downstream.
                 var lastRoster: Long? = null
                 service.tsClient.users.collect { users ->
                     _rawUsers.value = users
@@ -460,7 +460,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                         lastRoster = roster
                         loadAvatars(users)
                         syncUserAudio(users)
-                        mergeLegacyConversations(users)
                     }
                     applyChannelAudioProfile()
                 }
@@ -960,18 +959,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                 uidToClientId[uid]?.let { bridge.setUserGainFactor(it, factor) }
             }
             bridge.pruneUsers(users.map { it.id }.toSet())
-        }
-    }
-
-    /**
-     * History saved before UID-keying used "clid:<n>" conversation keys,
-     * which fragment whenever the peer reconnects. When the peer is online
-     * we now know the clid→uid mapping, so fold each legacy conversation
-     * into the peer's uid conversation (messages and unread badge).
-     */
-    private fun mergeLegacyConversations(users: List<User>) {
-        chat?.rekeyLegacyConversations { clid ->
-            users.find { it.id == clid }?.uid?.takeIf { it.isNotEmpty() }
         }
     }
 

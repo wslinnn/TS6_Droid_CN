@@ -41,6 +41,13 @@ class ChatJournal(
     private val selfId: () -> Int?,
     /** The conversation a private message from this client id belongs to. */
     private val conversationKey: (clientId: Int) -> String,
+    /**
+     * The uid of the client with this id on the current connection, or null
+     * while the roster does not list them: what moves a legacy,
+     * client-id-keyed conversation over to the person
+     * (see [rekeyLegacyConversations]).
+     */
+    private val uidForClientId: (clientId: Int) -> String? = { null },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val saveDelayMs: Long = SAVE_DELAY_MS,
     /** Receives the journal's diagnostics; [Log] priorities. */
@@ -145,6 +152,8 @@ class ChatJournal(
             unread[key] = (unread[key] ?: 0) + count
         }
         _unreadPrivate.value = unread
+        // The roster may already know who the stored legacy conversations are with
+        rekeyLegacyConversations()
     }
 
     /**
@@ -301,10 +310,14 @@ class ChatJournal(
 
     /**
      * Moves conversations keyed by a session client id over to the peer's
-     * uid, for every [clientId] the lookup can name: a client id only means
+     * uid, for every client id the roster can name: a client id only means
      * the same person for the one connection it was given on.
+     *
+     * Runs when the stored history arrives and on every roster change, so a
+     * quiet server — where nobody joins or leaves for hours — merges its old
+     * conversations just the same.
      */
-    fun rekeyLegacyConversations(uidForClientId: (clientId: Int) -> String?) {
+    fun rekeyLegacyConversations() {
         for (key in _privateMessages.value.keys.filter { it.startsWith("clid:") }) {
             val clid = key.removePrefix("clid:").toIntOrNull() ?: continue
             val uid = uidForClientId(clid) ?: continue

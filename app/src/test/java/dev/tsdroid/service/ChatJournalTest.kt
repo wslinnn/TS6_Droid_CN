@@ -55,11 +55,15 @@ class ChatJournalTest {
     private var selfId: Int? = 7
     private var key: (Int) -> String = { "uid-$it" }
 
+    /** Whose client id belongs to which uid, as the roster tells it. */
+    private var uidOf: (Int) -> String? = { null }
+
     private fun journal(saveDelayMs: Long = 3_600_000L) = ChatJournal(
         scope = scope,
         history = history,
         selfId = { selfId },
         conversationKey = { key(it) },
+        uidForClientId = { uidOf(it) },
         io = Dispatchers.Unconfined,
         // By default the deferred save must not fire while a test runs and
         // saveNow() is used instead
@@ -340,11 +344,61 @@ class ChatJournalTest {
         assertEquals(mapOf("clid:5" to 1, "clid:6" to 1), journal.unreadPrivate.value)
 
         // The roster now tells us who client 5 is; 6 is gone from it
-        journal.rekeyLegacyConversations { if (it == 5) "uid-ann" else null }
+        uidOf = { if (it == 5) "uid-ann" else null }
+        journal.rekeyLegacyConversations()
 
         assertEquals(listOf("old key"), journal.privateMessages.value["uid-ann"]!!.map { it.text })
         assertNull(journal.privateMessages.value["clid:5"])
         assertEquals(mapOf("uid-ann" to 1, "clid:6" to 1), journal.unreadPrivate.value)
+    }
+
+    @Test
+    fun `a stored legacy conversation is merged as soon as the roster is known, on a quiet server too`() {
+        // Nobody has to join or leave for the first roster to be looked at
+        key = { "clid:$it" }
+        history.stored = MessageStore.StoredMessages(
+            privateMessages = mapOf(
+                "clid:5" to listOf(
+                    ChatMessage(sender = "Ann", text = "first", isPrivate = true, senderId = 5),
+                    ChatMessage(sender = "Ann", text = "second", isPrivate = true, senderId = 5),
+                ),
+            ),
+            unreadPrivate = mapOf("clid:5" to 2),
+        )
+        val journal = journal()
+
+        // The roster is not in yet when the history arrives
+        journal.open("ts.example")
+        assertEquals(mapOf("clid:5" to 2), journal.unreadPrivate.value)
+
+        // The same person writes again under the new key, then the roster names them
+        uidOf = { if (it == 5) "uid-ann" else null }
+        journal.onTextMessage(target = "private", sender = "Ann", senderId = 5, text = "latest")
+        journal.rekeyLegacyConversations()
+
+        assertEquals(
+            listOf("first", "second", "latest"),
+            journal.privateMessages.value["uid-ann"]!!.map { it.text },
+        )
+        assertNull(journal.privateMessages.value["clid:5"])
+        assertEquals(mapOf("uid-ann" to 3), journal.unreadPrivate.value)
+    }
+
+    @Test
+    fun `a legacy conversation the roster already knows is merged as the history arrives`() {
+        key = { "clid:$it" }
+        history.stored = MessageStore.StoredMessages(
+            privateMessages = mapOf("clid:5" to listOf(ChatMessage(sender = "Ann", text = "old key", isPrivate = true, senderId = 5))),
+            unreadPrivate = mapOf("clid:5" to 1),
+        )
+        uidOf = { if (it == 5) "uid-ann" else null }
+        val journal = journal()
+
+        journal.open("ts.example")
+
+        assertEquals(listOf("old key"), journal.privateMessages.value["uid-ann"]!!.map { it.text })
+        assertNull(journal.privateMessages.value["clid:5"])
+        assertEquals(mapOf("uid-ann" to 1), journal.unreadPrivate.value)
     }
 
     @Test

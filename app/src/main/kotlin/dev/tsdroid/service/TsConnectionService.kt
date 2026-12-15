@@ -258,10 +258,8 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             selfId = { tsClient.clientId },
             // A private conversation follows the person (their uid); the
             // client id is only a fallback for as long as they are unknown
-            conversationKey = { clientId ->
-                tsClient.users.value.find { it.id == clientId }?.uid?.takeIf { it.isNotEmpty() }
-                    ?: "clid:$clientId"
-            },
+            conversationKey = { clientId -> uidOf(clientId) ?: "clid:$clientId" },
+            uidForClientId = ::uidOf,
             onLog = { priority, message ->
                 when (priority) {
                     android.util.Log.INFO -> Log.i(TAG, message)
@@ -355,8 +353,12 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         }
 
         // Where we are, kept current while the session lives: by the time a
-        // drop is handled the roster may already be gone
-        tsClient.users.onEach { followRoster() }.launchIn(serviceScope)
+        // drop is handled the roster may already be gone. The roster is also
+        // what names the people behind conversations stored under a client id
+        tsClient.users.onEach {
+            followRoster()
+            chat.rekeyLegacyConversations()
+        }.launchIn(serviceScope)
 
         tsClient.state.onEach { state ->
             if (state == dev.tslib.ConnectionState.CONNECTED) {
@@ -911,6 +913,10 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         if (where == lastChannelId) return
         lastChannelId = where
     }
+
+    /** The uid of the client with [clientId] on this connection, or null while the roster does not list them. */
+    private fun uidOf(clientId: Int): String? =
+        tsClient.users.value.find { it.id == clientId }?.uid?.takeIf { it.isNotEmpty() }
 
     /**
      * The user is back on screen: the floating window is for the background only.
