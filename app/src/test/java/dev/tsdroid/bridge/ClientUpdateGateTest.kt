@@ -225,6 +225,71 @@ class ClientUpdateGateTest {
     }
 
     @Test
+    fun `a refused change is no longer taken for sent, so the same value can be asked for again`() {
+        assertEquals(SEND_NOW, gate.request(NICKNAME, "taken", t0))
+        assertEquals(UNCHANGED, gate.request(NICKNAME, "taken", t0 + 100L))
+
+        // The server refused it; the member list shows the name it kept
+        gate.observed(NICKNAME, "connected-as")
+
+        assertEquals(SEND_NOW, gate.request(NICKNAME, "taken", t0 + 2_000L))
+    }
+
+    @Test
+    fun `a refused change is not sent again on its own`() {
+        gate.request(NICKNAME, "taken", t0)
+
+        gate.observed(NICKNAME, "connected-as")
+
+        assertNull(gate.nextDueAtMs())
+        assertNull(gate.takeDue(t0 + 60_000L))
+    }
+
+    @Test
+    fun `a newer change still waiting outlives the refusal of the older one`() {
+        assertEquals(SEND_NOW, gate.request(NICKNAME, "taken", t0))
+        assertEquals(DEFERRED, gate.request(NICKNAME, "spare", t0 + 100L))
+
+        gate.observed(NICKNAME, "connected-as")
+
+        assertEquals(NICKNAME to "spare", gate.takeDue(t0 + 1_500L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `a change the member list still shows stays sent`() {
+        gate.request(NICKNAME, "renamed", t0)
+
+        // Some other command that carried a return code was refused
+        gate.observed(NICKNAME, "renamed")
+
+        assertEquals(UNCHANGED, gate.request(NICKNAME, "renamed", t0 + 100L))
+    }
+
+    @Test
+    fun `a refusal seen during a flood leaves the resending to the flood`() {
+        gate.request(NICKNAME, "renamed", t0)
+        gate.flooded(t0 + 100L)
+
+        gate.observed(NICKNAME, "connected-as")
+
+        assertEquals(NICKNAME to "renamed", gate.takeDue(t0 + 10_100L))
+    }
+
+    @Test
+    fun `the refusal of one field leaves the others alone, and nothing sent is nothing to unsettle`() {
+        assertEquals(SEND_NOW, gate.request(INPUT_MUTED, "true", t0))
+        assertEquals(SEND_NOW, gate.request(NICKNAME, "renamed", t0 + 2_000L))
+
+        gate.observed(NICKNAME, "connected-as")
+        gate.observed(AWAY, "anything")
+
+        assertEquals(UNCHANGED, gate.request(INPUT_MUTED, "true", t0 + 4_000L))
+        assertEquals(SEND_NOW, gate.request(NICKNAME, "renamed", t0 + 4_100L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
     fun `away value carries flag and message, and a blank message is no message`() {
         assertEquals(encodeAwayValue(true, null), encodeAwayValue(true, "   "))
         assertEquals(true to "lunch", decodeAwayValue(encodeAwayValue(true, " lunch ")))

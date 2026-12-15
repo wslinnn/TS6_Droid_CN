@@ -607,6 +607,11 @@ class TsClient {
                     updateGate.flooded(nowMs())
                     scheduleSelfUpdateFlush()
                 }
+                // A refusal that names a return code may be of a change about
+                // ourselves. After a flood there is nothing left to settle: the
+                // gate has already forgotten what was sent, and keeps the last
+                // states to send them again
+                if (returnCode != null) settleSelfUpdatesAfterRefusal()
                 passwordGate.commandError(code ?: 0, nowMs())?.let { channelId ->
                     Log.i(TAG, "Channel $channelId wants its password")
                     _channelPasswordRequired.tryEmit(channelId)
@@ -1017,6 +1022,35 @@ class TsClient {
             selfUpdateRefusals++
             false
         }
+    }
+
+    /**
+     * The server refused a command it was asked about with a return code,
+     * which may have been a change about ourselves. By now the native layer
+     * has taken a refused change back, so the member list shows what the
+     * server holds: a change the gate still counts as sent that the list
+     * does not show was not taken.
+     *
+     * Settled by value and not by return code — the native setters do not
+     * say which code a change went out under, and what the native layer
+     * sends again after a reconnect is not ours to know at all. The list is
+     * read from the native layer rather than from the last refresh: that one
+     * may still show the refused value.
+     */
+    private fun settleSelfUpdatesAfterRefusal() {
+        val me = try {
+            val c = client ?: return
+            val id: Int? = c.clientId
+            c.users?.firstOrNull { it != null && it.id == id }
+        } catch (e: Throwable) {
+            // Nothing to settle against; the gate keeps what it has
+            Log.w(TAG, "Our own state could not be read after a refusal", e)
+            return
+        } ?: return
+        updateGate.observed(SelfUpdate.INPUT_MUTED, me.isInputMuted.toString())
+        updateGate.observed(SelfUpdate.AWAY, encodeAwayValue(me.isAway, me.awayMessage))
+        updateGate.observed(SelfUpdate.NICKNAME, me.nickname ?: return)
+        scheduleSelfUpdateFlush()
     }
 
     /**

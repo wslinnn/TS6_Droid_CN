@@ -159,6 +159,24 @@ internal class ClientUpdateGate(
         slot.pending = value
         slot.sent = slot.sentBefore
     }
+
+    /**
+     * The member list shows [shown] for [kind] now that the server has
+     * answered. A change handed out that the list does not show was not
+     * taken — the native layer has taken it back — so it is no longer what
+     * the server has. Left as "sent", the same value would count as nothing
+     * new for the rest of the session and never go out again.
+     *
+     * Nothing goes out again on its own: a value the server has just refused
+     * is likely to be refused once more. A newer change still waiting is kept.
+     */
+    fun observed(kind: SelfUpdate, shown: String) {
+        val slot = slots.getValue(kind)
+        val sent = slot.sent ?: return
+        if (shown == sent) return
+        slot.sent = null
+        if (slot.pending == null) slot.desired = null
+    }
 }
 
 /**
