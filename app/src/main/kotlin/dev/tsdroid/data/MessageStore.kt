@@ -14,7 +14,22 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-class MessageStore(private val context: Context) {
+/** What the chat of a session needs from the place that keeps it between sessions. */
+interface ChatHistory {
+    fun load(serverAddress: String): MessageStore.StoredMessages
+
+    fun save(
+        serverAddress: String,
+        channelMessages: List<ChatMessage>,
+        privateMessages: Map<String, List<ChatMessage>>,
+        unreadChannel: Int,
+        unreadPrivate: Map<String, Int>,
+    )
+
+    fun flushBlocking()
+}
+
+class MessageStore(private val context: Context) : ChatHistory {
 
     companion object {
         private const val TAG = "MessageStore"
@@ -44,7 +59,7 @@ class MessageStore(private val context: Context) {
         val unreadPrivate: Map<String, Int> = emptyMap(),
     )
 
-    fun load(serverAddress: String): StoredMessages {
+    override fun load(serverAddress: String): StoredMessages {
         val file = fileFor(serverAddress)
         if (!file.exists()) return StoredMessages()
         return try {
@@ -63,7 +78,7 @@ class MessageStore(private val context: Context) {
      * the queued task runs. [flushBlocking] exists for the teardown path that
      * cannot tolerate that.
      */
-    fun save(
+    override fun save(
         serverAddress: String,
         channelMessages: List<ChatMessage>,
         privateMessages: Map<String, List<ChatMessage>>,
@@ -85,11 +100,11 @@ class MessageStore(private val context: Context) {
      * Waits (bounded by [FLUSH_TIMEOUT_MS]) until every save queued before
      * this call has hit the disk.
      *
-     * Only for teardown: after the ViewModel is destroyed a still-queued write
-     * would race the next instance's load of the same file. Everything else
-     * stays fire-and-forget.
+     * Only for teardown: after the service that owned the chat is gone, a
+     * still-queued write would race the next session's load of the same file.
+     * Everything else stays fire-and-forget.
      */
-    fun flushBlocking() {
+    override fun flushBlocking() {
         runBlocking {
             withTimeoutOrNull(FLUSH_TIMEOUT_MS) {
                 // Barrier: scheduled on the single save thread, so it runs

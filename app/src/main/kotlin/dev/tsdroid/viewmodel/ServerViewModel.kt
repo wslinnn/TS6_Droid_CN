@@ -28,11 +28,11 @@ import dev.tsdroid.bridge.TsFileEntry
 import dev.tsdroid.bridge.VadGate
 import dev.tsdroid.han.R
 import dev.tsdroid.data.BookmarkStore
-import dev.tsdroid.data.MessageStore
 import dev.tsdroid.data.ServerErrorText
 import dev.tsdroid.data.SettingsStore
 import dev.tsdroid.data.Ts3FileLink
 import dev.tsdroid.data.UserAudioStore
+import dev.tsdroid.service.ChatJournal
 import dev.tsdroid.service.TsConnectionService
 import dev.tsdroid.service.WhisperManager
 import dev.tslib.Channel
@@ -101,8 +101,6 @@ data class ChannelPermissionState(
 class ServerViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val TAG = "ServerViewModel"
-        private const val PENDING_ECHO_WINDOW_MS = 5000L
-
         /**
          * Upper bounds for the in-memory image caches. A decoded preview is
          * up to ~6MB (1280px ARGB_8888), avatars/icons are small: keeping the
@@ -115,62 +113,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         private const val MAX_CHANNEL_ICON_CACHE = 200
     }
 
-    /**
-     * Own messages are echoed locally before the server confirms them. The
-     * server echo marks the pending entry confirmed (accepted), so a command
-     * error rolls back only still-unconfirmed echoes — failures of unrelated
-     * commands (channel moves etc.) can no longer delete an accepted message.
-     *
-     * [message] is the exact instance appended to the history, so the rollback
-     * removes that bubble and not "the first bubble with the same text": two
-     * identical messages in different channels/tabs used to confuse the match.
-     */
-    private class PendingEcho(
-        val target: String,
-        val convKey: String?,
-        val text: String,
-        val at: Long,
-        val message: ChatMessage,
-    ) {
-        var confirmed = false
-    }
-    private val pendingOwnEchoes = ArrayDeque<PendingEcho>()
-
-    private fun confirmPendingEcho(text: String) {
-        val idx = pendingOwnEchoes.indexOfFirst { !it.confirmed && it.text == text }
-        if (idx >= 0) pendingOwnEchoes[idx].confirmed = true
-    }
-
-    private fun rollbackLastPendingEcho() {
-        val now = System.currentTimeMillis()
-        while (pendingOwnEchoes.isNotEmpty() && now - pendingOwnEchoes.first().at > PENDING_ECHO_WINDOW_MS) {
-            pendingOwnEchoes.removeFirst()
-        }
-        val idx = pendingOwnEchoes.indexOfFirst { !it.confirmed }
-        if (idx < 0) return
-        val pending = pendingOwnEchoes.removeAt(idx)
-        var removed = false
-        if (pending.target == "channel") {
-            val list = _channelMessages.value.toMutableList()
-            if (list.remove(pending.message)) {
-                _channelMessages.value = list
-                removed = true
-            }
-        } else {
-            val convKey = pending.convKey ?: return
-            val existing = _privateMessages.value[convKey] ?: return
-            val list = existing.toMutableList()
-            if (list.remove(pending.message)) {
-                _privateMessages.value = _privateMessages.value.toMutableMap().apply { put(convKey, list) }
-                removed = true
-            }
-        }
-        // Persist the rollback: without this the bubble came back after a
-        // restart (the message was already written by the deferred save)
-        if (removed) scheduleSave()
-    }
-
-    private val messageStore = MessageStore(application)
     private val bookmarkStore = BookmarkStore(application)
     private val settingsStore = SettingsStore(application)
     private val userAudioStore = UserAudioStore(application)
@@ -178,7 +120,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     private val avatarCache = AvatarCache(application.cacheDir)
     private val fileCache = FileCache(application)
     private var serverAddress: String? = null
-    private var saveJob: Job? = null
     // In-memory cache: avoids re-reading from disk + re-decoding for the same
     // image. LRU-bounded (each entry may hold a decoded preview) and accessed
     // from both Main and the download coroutine, hence the lock.
@@ -196,6 +137,9 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     private var tsClient: TsClient? = null
     private var audioBridge: AudioBridge? = null
     private var connectionService: TsConnectionService? = null
+
+    /** The session's chat. This model mirrors it and writes into it; the session owns it. */
+    private var chat: ChatJournal? = null
 
     // "channelId:codec:quality" of the last applied static encoder profile
     private var appliedAudioProfileKey: String? = null
@@ -256,6 +200,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     private val _avatars = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
     val avatars: StateFlow<Map<String, ImageBitmap>> = _avatars.asStateFlow()
 
+    // The chat is the session's (see ChatJournal); the four flows below mirror it
     private val _channelMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val channelMessages: StateFlow<List<ChatMessage>> = _channelMessages.asStateFlow()
 
@@ -369,11 +314,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
 
     // Track which channels we've already queried permissions for
     private val queriedPermChannels = mutableSetOf<Long>()
-
-    // Track chat visibility to avoid incrementing unread for visible tab
-    var isChatOpen = false
-    var activeChatTab = 0
-    var activePmKey: String? = null
 
     private var bound = false
 
@@ -570,11 +510,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 service.tsClient.events.collect { handleEvent(it) }
             }
-            // Chat messages arrive on a replayed flow: events emitted between
-            // connection and this subscription are replayed instead of lost.
-            viewModelScope.launch {
-                service.tsClient.chatEvents.collect { handleEvent(it) }
-            }
             viewModelScope.launch {
                 service.tsClient.commandErrors.collect { error ->
                     val text = ServerErrorText.localized(
@@ -585,24 +520,25 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main) {
                         Toast.makeText(getApplication(), text, Toast.LENGTH_SHORT).show()
                     }
-                    rollbackLastPendingEcho()
                 }
             }
-            // Load persisted messages and the unread badges that go with them
+            // The chat belongs to the session: what arrived before this screen
+            // existed, or while it was gone, is already in there
+            val sessionChat = service.chat
+            chat = sessionChat
             viewModelScope.launch {
-                val addr = service.tsClient.serverAddress
-                if (!addr.isNullOrEmpty()) {
-                    serverAddress = addr
-                    // Reading and parsing the history is disk I/O plus a JSON
-                    // parse of up to 500 messages per conversation — keep it
-                    // off Main, where it used to stall the screen entry
-                    val stored = withContext(Dispatchers.IO) { messageStore.load(addr) }
-                    if (stored.channelMessages.isNotEmpty()) _channelMessages.value = stored.channelMessages.map { migrateMessage(it) }
-                    if (stored.privateMessages.isNotEmpty()) _privateMessages.value = stored.privateMessages.mapValues { (_, msgs) -> msgs.map { migrateMessage(it) } }
-                    if (stored.unreadChannel > 0) _unreadChannel.value = stored.unreadChannel
-                    if (stored.unreadPrivate.isNotEmpty()) _unreadPrivate.value = stored.unreadPrivate
-                }
+                sessionChat.channelMessages.collect { _channelMessages.value = it }
             }
+            viewModelScope.launch {
+                sessionChat.privateMessages.collect { _privateMessages.value = it }
+            }
+            viewModelScope.launch {
+                sessionChat.unreadChannel.collect { _unreadChannel.value = it }
+            }
+            viewModelScope.launch {
+                sessionChat.unreadPrivate.collect { _unreadPrivate.value = it }
+            }
+            serverAddress = service.tsClient.serverAddress
             // Start audio capture if not already running; the session owns it
             service.ensureCaptureRunning()
             // Apply persisted audio gain
@@ -728,202 +664,23 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                     // there — see the collection in bindToService. Ignored
                     // here so the two paths cannot disagree.
                 }
-                "text_message" -> {
-                    try {
-                        // Safely extract message data with null checks
-                        val target = event.data["target"] as? String
-                        val sender = event.data["sender_name"] as? String
-                        val senderId = (event.data["sender_id"] as? Number)?.toInt()
-                        val text = event.data["message"] as? String
-
-                        // Skip invalid messages early
-                        if (target == null || sender == null || text == null) {
-                            Log.w(TAG, "Invalid text_message: missing required fields")
-                            return
-                        }
-
-                        // Server-side errors (flood/abuse protection etc.)
-                        // surface as text_message without a real third-party
-                        // sender. Only filter them there — otherwise regular
-                        // user messages mentioning these words are dropped.
-                        val myId = tsClient?.clientId
-                        if ((senderId == null || senderId == myId) &&
-                            (
-                                text.contains("滥用保护") ||
-                                text.contains("abuse protection") ||
-                                text.contains("flood protection") ||
-                                text.contains("spam protection") ||
-                                text.contains("Cannot perform this action due to") ||
-                                text.contains("无法采取此动作") ||
-                                text.contains("Action currently not possible")
-                            )
-                        ) {
-                            Log.i(TAG, "Skipping system abuse protection message: $text")
-                            return
-                        }
-
-                        // Log safely with truncation to avoid huge strings
-                        val safeText = if (text.length > 200) text.take(200) + "..." else text
-                        Log.d(TAG, "Text message: target=$target sender=$sender text=$safeText")
-
-                        // Skip our own messages — we already added them locally.
-                        // The echo also proves the server accepted the send.
-                        if (myId != null && senderId == myId) {
-                            confirmPendingEcho(text)
-                            return
-                        }
-
-                        // Safely parse file attachment with extra protection
-                        val attachment = try {
-                            if (text.length > 10000) {
-                                Log.w(TAG, "Message too long, skipping file attachment parsing")
-                                null
-                            } else {
-                                parseFileAttachment(text)
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Error parsing file attachment", e)
-                            null
-                        }
-
-                        // Use original text if attachment parsing fails, display safely
-                        val displayText = if (attachment != null) {
-                            attachment.fileName
-                        } else {
-                            // Sanitize text to avoid display issues
-                            text.replace("\u0000", "").trim()
-                        }
-
-                        // Safely process based on message target
-                        try {
-                            when (target) {
-                                "private" -> {
-                                    val id = senderId ?: run {
-                                        Log.w(TAG, "Private message without sender ID")
-                                        return
-                                    }
-                                    val convKey = conversationKeyForClid(id)
-
-                                    // Safely create and add message
-                                    val msg = ChatMessage(
-                                        sender = sender,
-                                        text = displayText,
-                                        isPrivate = true,
-                                        senderId = id,
-                                        fileAttachment = attachment
-                                    )
-
-                                    val current = _privateMessages.value.toMutableMap()
-                                    val existingMessages = current[convKey] ?: emptyList()
-                                    current[convKey] = existingMessages + msg
-                                    _privateMessages.value = current
-
-                                    scheduleSave()
-
-                                    // Only increment if chat is closed or not on this conversation
-                                    if (!isChatOpen || activeChatTab != 1 || activePmKey != convKey) {
-                                        val unread = _unreadPrivate.value.toMutableMap()
-                                        val currentUnread = unread[convKey] ?: 0
-                                        unread[convKey] = currentUnread + 1
-                                        _unreadPrivate.value = unread
-                                    }
-                                }
-                                "channel" -> {
-                                    // Safely create and add channel message
-                                    val msg = ChatMessage(
-                                        sender = sender,
-                                        text = displayText,
-                                        fileAttachment = attachment,
-                                    )
-
-                                    val currentChannelMessages = _channelMessages.value
-                                    _channelMessages.value = currentChannelMessages + msg
-
-                                    scheduleSave()
-
-                                    // Only increment if chat is closed or not on channel tab
-                                    if (!isChatOpen || activeChatTab != 0) {
-                                        val currentUnread = _unreadChannel.value
-                                        _unreadChannel.value = currentUnread + 1
-                                    }
-                                }
-                                else -> {
-                                    Log.w(TAG, "Unknown message target: $target")
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Error adding message to UI", e)
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error processing text_message event", e)
-                    }
-                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in handleEvent", e)
         }
     }
 
-    private fun parseFileAttachment(text: String): FileAttachment? {
-        // TS5 MyTeamSpeak JSON format
-        if (text.startsWith("{\"msg_type\":")) {
-            return try {
-                val json = org.json.JSONObject(text)
-                if (json.optString("msg_type") != "ts.file.myts") return null
-                val fileName = json.optString("file_name", "")
-                val fileSize = json.optLong("file_size", 0)
-                val fileId = json.optString("file_id", "")
-                if (fileName.isEmpty() || fileId.isEmpty()) return null
-                val ext = fileName.substringAfterLast('.', "").lowercase()
-                val isImage = ext in setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
-                FileAttachment(fileName, fileSize, fileId, isImage)
-            } catch (_: Exception) { null }
-        }
-        // TS3 file transfer URL format: ts3file://host?port=...&channel=...&path=...&filename=...&size=...
-        val link = Ts3FileLink.parse(text) ?: return null
-        val ext = link.fileName.substringAfterLast('.', "").lowercase()
-        val isImage = ext in setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
-        return FileAttachment(
-            fileName = link.fileName,
-            fileSize = link.size,
-            fileId = "",
-            isImage = isImage,
-            channelId = link.channelId,
-            path = link.path,
-        )
-    }
-
-    /** Re-parse old saved messages that contain ts3file:// but have no fileAttachment. */
-    private fun migrateMessage(msg: ChatMessage): ChatMessage {
-        if (msg.fileAttachment != null) return msg
-        val attachment = parseFileAttachment(msg.text) ?: return msg
-        return msg.copy(text = attachment.fileName, fileAttachment = attachment)
-    }
-
+    /** Reports what the chat is showing; the session's chat clears what becomes visible. */
     fun setChatState(open: Boolean, tab: Int, pmKey: String? = null) {
-        isChatOpen = open
-        activeChatTab = tab
-        activePmKey = pmKey
-        // Clear unread for the now-visible tab
-        if (open) {
-            if (tab == 0) clearUnreadChannel()
-            else if (tab == 1 && pmKey != null) clearUnreadPrivateUser(pmKey)
-        }
+        chat?.setView(open, tab, pmKey)
     }
 
     fun clearUnreadChannel() {
-        if (_unreadChannel.value != 0) {
-            _unreadChannel.value = 0
-            scheduleSave()
-        }
+        chat?.markChannelRead()
     }
 
     fun clearUnreadPrivateUser(convKey: String) {
-        val unread = _unreadPrivate.value.toMutableMap()
-        if (unread.remove(convKey) != null) {
-            _unreadPrivate.value = unread
-            scheduleSave()
-        }
+        chat?.markPrivateRead(convKey)
     }
 
     /**
@@ -955,12 +712,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
         tsClient?.sendChannelMessage(text)
-        val msg = ChatMessage(
-            sender = getApplication<Application>().getString(R.string.me_sender), text = text, isMe = true,
+        chat?.recordOwn(
+            text,
+            ChatMessage(
+                sender = getApplication<Application>().getString(R.string.me_sender), text = text, isMe = true,
+            ),
         )
-        _channelMessages.value = _channelMessages.value + msg
-        pendingOwnEchoes.addLast(PendingEcho("channel", null, text, System.currentTimeMillis(), msg))
-        scheduleSave()
         return true
     }
 
@@ -993,11 +750,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         val msg = ChatMessage(
             sender = getApplication<Application>().getString(R.string.me_sender), text = text, isMe = true, isPrivate = true, senderId = clid,
         )
-        val current = _privateMessages.value.toMutableMap()
-        current[convKey] = (current[convKey] ?: emptyList()) + msg
-        _privateMessages.value = current
-        pendingOwnEchoes.addLast(PendingEcho("private", convKey, text, System.currentTimeMillis(), msg))
-        scheduleSave()
+        chat?.recordOwn(text, msg, convKey)
         return true
     }
 
@@ -1241,23 +994,8 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
      * into the peer's uid conversation (messages and unread badge).
      */
     private fun mergeLegacyConversations(users: List<User>) {
-        val legacyKeys = _privateMessages.value.keys.filter { it.startsWith("clid:") }
-        for (key in legacyKeys) {
-            val clid = key.removePrefix("clid:").toIntOrNull() ?: continue
-            val uid = users.find { it.id == clid }?.uid?.takeIf { it.isNotEmpty() } ?: continue
-
-            val current = _privateMessages.value.toMutableMap()
-            val legacyMsgs = current.remove(key) ?: continue
-            current[uid] = ((current[uid] ?: emptyList()) + legacyMsgs).sortedBy { it.timestamp }
-            _privateMessages.value = current
-
-            val unread = _unreadPrivate.value.toMutableMap()
-            val legacyUnread = unread.remove(key) ?: 0
-            if (legacyUnread > 0) unread[uid] = (unread[uid] ?: 0) + legacyUnread
-            _unreadPrivate.value = unread
-
-            Log.i(TAG, "Merged legacy conversation $key into $uid (${legacyMsgs.size} messages)")
-            scheduleSave()
+        chat?.rekeyLegacyConversations { clid ->
+            users.find { it.id == clid }?.uid?.takeIf { it.isNotEmpty() }
         }
     }
 
@@ -1304,15 +1042,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                 if (isPrivate && targetClid != null && targetKey != null) {
                     tsClient?.sendPrivateMessage(targetClid, ts3Url)
                     val msg = ChatMessage(sender = meSender, text = uploadedName, isMe = true, isPrivate = true, senderId = targetClid, fileAttachment = attachment)
-                    val current = _privateMessages.value.toMutableMap()
-                    current[targetKey] = (current[targetKey] ?: emptyList()) + msg
-                    _privateMessages.value = current
+                    chat?.record(msg, targetKey)
                 } else {
                     tsClient?.sendChannelMessage(ts3Url)
                     val msg = ChatMessage(sender = meSender, text = uploadedName, isMe = true, fileAttachment = attachment)
-                    _channelMessages.value = _channelMessages.value + msg
+                    chat?.record(msg)
                 }
-                scheduleSave()
             } else {
                 // overwrite=false means the server can legitimately reject the
                 // upload (no browse permission to pick a free name, someone
@@ -1596,17 +1331,13 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                 sender = meSender, text = fileName, isMe = true,
                 isPrivate = true, senderId = targetUserId, fileAttachment = attachment,
             )
-            val convKey = conversationKeyForClid(targetUserId)
-            val current = _privateMessages.value.toMutableMap()
-            current[convKey] = (current[convKey] ?: emptyList()) + msg
-            _privateMessages.value = current
+            chat?.record(msg, conversationKeyForClid(targetUserId))
         } else {
             tsClient?.sendChannelMessage(ts3Url)
-            _channelMessages.value = _channelMessages.value + ChatMessage(
-                sender = meSender, text = fileName, isMe = true, fileAttachment = attachment,
+            chat?.record(
+                ChatMessage(sender = meSender, text = fileName, isMe = true, fileAttachment = attachment),
             )
         }
-        scheduleSave()
     }
 
     fun downloadFileFromManager(fileName: String) {
@@ -1705,7 +1436,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun disconnect() {
         _sessionClosed.value = true
-        saveNow()
         queriedPermChannels.clear()
         clearImageCaches()
         connectionService?.disconnect()
@@ -1727,37 +1457,16 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
-        saveNow()
-        // The last write must land before a new instance loads the same file:
-        // onCleared is the final chance, so wait for the queue to drain
-        // (bounded — the payload is one small local file)
-        messageStore.flushBlocking()
+        // Nobody is looking at the chat from here on, so what arrives now
+        // counts as unread. The chat itself stays with the session
+        chat?.setView(open = false, tab = 0)
         clearImageCaches()
         bound = false
         tsClient = null
         audioBridge = null
         connectionService = null
+        chat = null
         super.onCleared()
-    }
-
-    private fun scheduleSave() {
-        saveJob?.cancel()
-        saveJob = viewModelScope.launch {
-            delay(2000)
-            saveNow()
-        }
-    }
-
-    private fun saveNow() {
-        saveJob?.cancel()
-        val addr = serverAddress ?: return
-        messageStore.save(
-            addr,
-            _channelMessages.value,
-            _privateMessages.value,
-            _unreadChannel.value,
-            _unreadPrivate.value,
-        )
     }
 }
 

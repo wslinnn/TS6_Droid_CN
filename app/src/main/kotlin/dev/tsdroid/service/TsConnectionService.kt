@@ -31,6 +31,7 @@ import dev.tsdroid.bridge.AvatarCache
 import dev.tsdroid.bridge.QualityMonitor
 import dev.tsdroid.bridge.TsClient
 import dev.tsdroid.data.BookmarkStore
+import dev.tsdroid.data.MessageStore
 import dev.tsdroid.data.SettingsStore
 import dev.tslib.Identity
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -116,6 +117,10 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
 
     /** The bubble over other apps. It follows the session from creation on, window or not. */
     private lateinit var floatingOverlay: FloatingOverlay<TsConnectionService>
+
+    /** The chat of the current session. It is recorded with the session, so it goes on without a call screen. */
+    lateinit var chat: ChatJournal
+        private set
 
     /**
      * True once this session is over for good: a manual disconnect, a drop
@@ -236,6 +241,26 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             onDisconnect = { disconnect() },
         )
 
+        chat = ChatJournal(
+            scope = serviceScope,
+            history = MessageStore(applicationContext),
+            selfId = { tsClient.clientId },
+            // A private conversation follows the person (their uid); the
+            // client id is only a fallback for as long as they are unknown
+            conversationKey = { clientId ->
+                tsClient.users.value.find { it.id == clientId }?.uid?.takeIf { it.isNotEmpty() }
+                    ?: "clid:$clientId"
+            },
+            onLog = { priority, message ->
+                when (priority) {
+                    android.util.Log.INFO -> Log.i(TAG, message)
+                    android.util.Log.WARN -> Log.w(TAG, message)
+                    android.util.Log.ERROR -> Log.e(TAG, message)
+                    else -> Log.d(TAG, message)
+                }
+            },
+        )
+
         startMicWatchdog()
 
         // Listen for poke events; received audio bypasses the event flow
@@ -247,6 +272,26 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
                 showPokeNotification(pokerName, message)
             }
         }.launchIn(serviceScope)
+
+        // The chat is recorded here rather than in a screen, so it goes on
+        // while no call screen is alive. Chat events arrive on a replayed
+        // flow; this subscriber exists before the first of them, so nothing
+        // is ever replayed into the journal.
+        serviceScope.launch {
+            tsClient.chatEvents.collect { event ->
+                if (event.type != "text_message") return@collect
+                val data = event.data
+                chat.onTextMessage(
+                    target = data["target"] as? String,
+                    sender = data["sender_name"] as? String,
+                    senderId = (data["sender_id"] as? Number)?.toInt(),
+                    text = data["message"] as? String,
+                )
+            }
+        }
+        // A refused command takes our last unconfirmed message back, whether
+        // or not a screen is there to show it
+        tsClient.commandErrors.onEach { chat.rollbackUnconfirmedOwn() }.launchIn(serviceScope)
 
         // Whisper toast: one per burst, for whoever just started one. The
         // overlay follows the same set for its own display.
@@ -553,6 +598,9 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         _sessionClosed.value = false
         sessionWasUp = false
         lastChannelId = null
+        // The chat starts over from what was stored; nothing of the old
+        // session's own bookkeeping carries over
+        chat.close()
         return openConnection(address, identity, nickname, password, channel, retainIdentity)
     }
 
@@ -583,6 +631,8 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             tsClient.connect(address, identity, nickname, password, channel)
             // The session is up from here on: a later DISCONNECTED is a drop
             sessionWasUp = true
+            // The chat starts recording before the event loop pumps anything
+            chat.open(address)
             acquireVoiceLocks()
             audioBridge.startCapture(serviceScope)
             // Sync initial mute state with server
@@ -768,6 +818,8 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
 
     private fun prepareToStop() {
         isStopping = true
+        // The session's last words reach the disk before anything is torn down
+        chat.close()
         // No retry may outlive the session it belonged to
         reconnectJob?.cancel()
         reconnectJob = null
@@ -848,7 +900,11 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             Log.w(TAG, "Best-effort disconnect during service destroy failed", e)
         }
         audioBridge.release()
+        // A write still queued here would race the next session's load of the
+        // same file
+        if (::chat.isInitialized) chat.saveNow()
         serviceScope.cancel()
+        if (::chat.isInitialized) chat.flushBlocking()
         releaseSessionIdentity()
         super.onDestroy()
     }
