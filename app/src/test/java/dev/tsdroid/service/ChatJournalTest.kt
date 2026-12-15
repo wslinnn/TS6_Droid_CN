@@ -22,10 +22,13 @@ class ChatJournalTest {
         // The deferred save runs on a worker thread
         val saves: MutableList<MessageStore.StoredMessages> = Collections.synchronizedList(ArrayList())
         val loaded = ArrayList<String>()
+        /** Every store call in order, as "load <server>" / "save <server>". */
+        val calls: MutableList<String> = Collections.synchronizedList(ArrayList())
         var flushed = 0
 
-        override fun load(serverAddress: String): MessageStore.StoredMessages {
+        override suspend fun load(serverAddress: String): MessageStore.StoredMessages {
             loaded.add(serverAddress)
+            calls.add("load $serverAddress")
             return stored
         }
 
@@ -36,6 +39,7 @@ class ChatJournalTest {
             unreadChannel: Int,
             unreadPrivate: Map<String, Int>,
         ) {
+            calls.add("save $serverAddress")
             saves.add(MessageStore.StoredMessages(channelMessages, privateMessages, unreadChannel, unreadPrivate))
         }
 
@@ -386,6 +390,37 @@ class ChatJournalTest {
         // The old session's unconfirmed message went with the old session
         journal.rollbackUnconfirmedOwn()
         assertEquals(1, journal.channelMessages.value.size)
+    }
+
+    @Test
+    fun `reopening a server hands its last messages over before reading it back`() {
+        // The store keeps the order of these calls: reading behind that last
+        // save would bring back a history without its final messages
+        val journal = journal()
+        journal.open("ts.example")
+        journal.onTextMessage(target = "channel", sender = "Ann", senderId = 2, text = "hello")
+
+        journal.close()
+        journal.open("ts.example")
+
+        assertEquals(
+            listOf("load ts.example", "save ts.example", "load ts.example"),
+            history.calls,
+        )
+    }
+
+    @Test
+    fun `switching servers writes the one left before reading the next`() {
+        val journal = journal()
+        journal.open("one.example")
+        journal.onTextMessage(target = "channel", sender = "Ann", senderId = 2, text = "hello")
+
+        journal.open("two.example")
+
+        assertEquals(
+            listOf("load one.example", "save one.example", "load two.example"),
+            history.calls,
+        )
     }
 
     @Test

@@ -88,7 +88,8 @@ class ChatJournal(
 
     /**
      * Starts the journal for [address]. The stored history is read off the
-     * main thread; whatever arrives in the meantime is kept on top of it.
+     * main thread, behind whatever was still on its way to the file; whatever
+     * arrives in the meantime is kept on top of it.
      *
      * Opening the same server again — a reconnect — keeps the journal as it
      * is: it is ahead of the file anyway. Another server starts over from
