@@ -28,7 +28,6 @@ private val KEY_PTT_MODE = booleanPreferencesKey("ptt_mode")
 private val KEY_MIC_MODE = stringPreferencesKey("mic_mode")
 private val KEY_VAD_THRESHOLD_DB = floatPreferencesKey("vad_threshold_db")
 private val KEY_DEFAULT_NICKNAME = stringPreferencesKey("default_nickname")
-private val KEY_KEEP_ALIVE = booleanPreferencesKey("keep_alive")
 private val KEY_NOISE_SUPPRESSION = stringPreferencesKey("noise_suppression")
 private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
 private val KEY_THEME_ACCENT = intPreferencesKey("theme_accent")
@@ -123,15 +122,6 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setVadThresholdDb(db: Float) {
         context.settingsDataStore.edit { it[KEY_VAD_THRESHOLD_DB] = db }
-    }
-
-    // Default on: this is a voice client, and a call that ends because the
-    // system reclaimed the process is the worse surprise
-    val keepAlive: Flow<Boolean> = context.settingsDataStore.data
-        .map { it[KEY_KEEP_ALIVE] ?: true }
-
-    suspend fun setKeepAlive(enabled: Boolean) {
-        context.settingsDataStore.edit { it[KEY_KEEP_ALIVE] = enabled }
     }
 
     /** Noise-suppression strength of the software echo canceller. */

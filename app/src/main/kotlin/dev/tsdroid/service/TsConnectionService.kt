@@ -20,7 +20,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.*
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
@@ -35,8 +34,6 @@ import dev.tsdroid.bridge.TsClient
 import dev.tsdroid.data.BookmarkStore
 import dev.tsdroid.data.MessageStore
 import dev.tsdroid.data.SettingsStore
-import dev.tsdroid.data.SessionSnapshot
-import dev.tsdroid.data.SessionSnapshotStore
 import dev.tslib.Identity
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +48,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -91,47 +87,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         /** How long the return to the pre-drop channel waits for the channel list. */
         private const val REJOIN_CHANNEL_TIMEOUT_MS = 8_000L
         private const val REJOIN_CHANNEL_POLL_MS = 400L
-
-        /**
-         * Start the service in order to rebuild the session the snapshot
-         * describes. Sent by the watchdog after a kill or a reboot, and what
-         * the home screen asks for when it finds a session still waiting.
-         * Nothing happens without a snapshot, which is what keeps a restore
-         * from dialling a server nobody was on.
-         */
-        private const val ACTION_RESUME = "com.wslinnn.ts6mobile.RESUME"
-
-        /** Set by [requestResume] until the service answers that start; from then on the service itself says. */
-        @Volatile private var resumeRequested = false
-
-        /**
-         * True from a [requestResume] until what it asked for has ended, one
-         * way or the other — and whenever the service is busy bringing a
-         * session back on its own: a restore from the snapshot, or the retry
-         * loop after a drop.
-         */
-        val isRebuilding: Boolean
-            get() = resumeRequested || instance?.isRebuildingSession == true
-
-        /**
-         * Starts the service to rebuild the session the snapshot describes.
-         * Returns false when the start was refused outright; a start that is
-         * accepted spends its try in the service.
-         */
-        fun requestResume(context: Context): Boolean {
-            resumeRequested = true
-            return try {
-                ContextCompat.startForegroundService(
-                    context.applicationContext,
-                    Intent(context.applicationContext, TsConnectionService::class.java).setAction(ACTION_RESUME),
-                )
-                true
-            } catch (e: Exception) {
-                resumeRequested = false
-                Log.w(TAG, "Could not start the service to resume the session", e)
-                false
-            }
-        }
 
         var instance: TsConnectionService? = null
             private set
@@ -211,44 +166,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     /** Which return owns [rejoinTarget] right now; an older one must not clear it on its way out. */
     private var rejoinGeneration = 0
 
-    // Being killed by the system and coming back. The snapshot, the alarm
-    // and the watchdog receiver are the parts that survive the process; this
-    // is the part that uses them from inside a session.
-
-    /**
-     * The "resume after the system reclaimed the app" switch, mirrored from
-     * the store. Null until the store has answered: a decision made before
-     * that fails safe.
-     */
-    private lateinit var keepAlive: StateFlow<Boolean?>
-
-    /** What a restarted process needs to dial this session again. */
-    private lateinit var snapshots: SessionSnapshotStore
-    private lateinit var keepAliveStats: KeepAliveStats
-
-    /** The snapshot being written, or the last one written; null once the session has moved on. */
-    @Volatile private var checkpoint: SessionSnapshot? = null
-
-    /** The restore of the snapshot in progress, if any. */
-    private var resumeJob: Job? = null
-
-    /**
-     * True while a session that was rebuilt with the app in the background
-     * has not yet seen the user. Such a session may run under a narrowed
-     * service type, with a microphone the platform only lends to whatever is
-     * on screen.
-     */
-    @Volatile private var resumedInBackground = false
-
-    /** True while [connect] is in flight: the watchdog must not build a second session under it. */
-    @Volatile private var connecting = false
-
-    /**
-     * Types the current foreground notification was posted with, 0 when it
-     * was posted without any (before Android 10), -1 before the first post.
-     */
-    private var foregroundTypes = -1
-
     // Debounce for "user is whispering" toasts (one per whisper burst)
     private var lastWhisperNotifyAt = 0L
 
@@ -310,27 +227,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         // Read well before the first drop can happen: the store loads asynchronously
         autoReconnect = BookmarkStore(applicationContext).autoReconnect
             .stateIn(serviceScope, SharingStarted.Eagerly, false)
-        // Same for the keep-alive switch: the shortcuts that read it run
-        // from onStartCommand and onTaskRemoved and must not suspend
-        snapshots = SessionSnapshotStore(applicationContext) { message, error -> Log.w(TAG, message, error) }
-        keepAliveStats = KeepAliveStats.open(applicationContext)
-        keepAlive = SettingsStore(applicationContext).keepAlive
-            .map { it as Boolean? }
-            .stateIn(serviceScope, SharingStarted.Eagerly, null)
-        keepAlive.onEach { enabled ->
-            when {
-                enabled == null -> Unit
-                // Switched on in the middle of a session: the session goes on record
-                enabled -> if (tsClient.isConnected) onSessionReady()
-                // Switched off: what is on record goes with the switch
-                else -> {
-                    clearRecovery()
-                    // A restore that has not connected yet is restoring what was just switched off
-                    if (resumeJob?.isActive == true && !tsClient.isConnected) disconnectAndStop()
-                }
-            }
-        }.launchIn(serviceScope)
-        startKeepAliveHeartbeat()
         audioBridge = AudioBridge(applicationContext, tsClient)
         audioBridge.initialize()
         // The echo canceller reads the level when a capture session creates
@@ -382,18 +278,14 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             chat = chat,
             overlayEnabled = SettingsStore(applicationContext).enableFloatingWindow,
             language = SettingsStore(applicationContext).language,
-            // Live: connected, or on its way back (a drop's retry loop, or a restore)
+            // Live: connected, or on its way back in a drop's retry loop
             isSessionLive = {
-                !isStopping && (
-                    tsClient.isConnected ||
-                        reconnectJob?.isActive == true ||
-                        resumeJob?.isActive == true
-                    )
+                !isStopping && (tsClient.isConnected || reconnectJob?.isActive == true)
             },
             onDisconnect = { disconnect() },
         )
-        // A session restored while the app was away has no activity to send
-        // the "went to background" callback: it is already in the background
+        // The app's foreground state at the moment the service starts: an
+        // activity callback may not come before the first state change
         floatingOverlay.setAppInForeground(TsDroidApp.isAppForeground)
 
         startMicWatchdog()
@@ -470,20 +362,17 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        if (intent == null) {
+            Log.d(TAG, "Ignoring sticky restart without an explicit intent")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
         latestStartId = startId
-        // The request that started us is answered; from here the job itself
-        // says whether a restore is on
-        resumeRequested = false
-        // A sticky restart (no intent) and the watchdog both mean the same
-        // thing: rebuild the session the snapshot describes
-        val restoring = intent == null || intent.action == ACTION_RESUME
-        // An explicit start may carry startForegroundService()'s deadline,
-        // so this comes before anything slow. A sticky restart has no
-        // deadline: it posts only once the switch is known (in startResume)
-        val posted: Boolean? = if (intent != null) startServiceForeground() else null
+        startServiceForeground()
 
         if (isStopping) {
-            if (!restoring && intent?.action != ACTION_DISCONNECT) {
+            if (intent.action != ACTION_DISCONNECT) {
                 Log.d(TAG, "Start requested while service is stopping; will reopen after disconnect completes")
                 restartRequestedWhileStopping = true
             }
@@ -493,12 +382,8 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         if (instance == null) {
             instance = this
         }
-        
-        if (restoring) {
-            // The watchdog, or the system bringing a killed service back,
-            // found the session in good hands
-            if (!isSessionBusy) startResume(posted, startId)
-        } else when (intent?.action) {
+
+        when (intent.action) {
             ACTION_DISCONNECT -> {
                 disconnect()
             }
@@ -507,11 +392,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
                 updateNotification()
             }
         }
-        // Sticky as long as the keep-alive is on, or not read yet: the system
-        // asking us back is free recovery, and the null-intent path above
-        // decides whether there is anything to rebuild. With the keep-alive
-        // switched off, a killed service stays dead, as before.
-        return if (keepAlive.value == false) START_NOT_STICKY else START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent): IBinder {
@@ -519,48 +400,12 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         return binder
     }
 
-    /**
-     * Posts the foreground notification, narrowing the service type if the
-     * platform insists. Returns whether the service is in the foreground now.
-     *
-     * Two refusals are expected for a session rebuilt without a visible
-     * activity: Android 14 does not let a service started from the
-     * background hold `microphone`, and Android 15 refuses `mediaPlayback`
-     * for one started from a boot. Both degrade to a narrower type instead
-     * of failing — staying in the channel and hearing the others is worth
-     * more than the microphone type — and the full type is declared again
-     * once the user is back on screen ([onAppForeground]).
-     */
-    private fun startServiceForeground(): Boolean {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return try {
-                startForeground(NOTIFICATION_ID, notification)
-                foregroundTypes = 0
-                true
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not start the foreground service", e)
-                false
-            }
+    private fun startServiceForeground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, buildNotification(), foregroundServiceType())
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
         }
-
-        val full = foregroundServiceType()
-        for (candidate in foregroundTypeCandidates(full)) {
-            try {
-                startForeground(NOTIFICATION_ID, notification, candidate)
-                foregroundTypes = candidate
-                if (candidate != full) {
-                    Log.i(TAG, "Foreground service started with a reduced type ($candidate)")
-                }
-                return true
-            } catch (e: Exception) {
-                // A refused start throws SecurityException on 14 and
-                // ForegroundServiceStartNotAllowedException on 12+, and
-                // neither can be recovered from in here
-                Log.w(TAG, "Foreground start refused with type $candidate", e)
-            }
-        }
-        return false
     }
 
     private fun foregroundServiceType(): Int {
@@ -783,34 +628,23 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         channel: String? = null,
         retainIdentity: Boolean = false,
     ): Throwable? {
-        connecting = true
-        try {
-            // The new session replaces whatever was left of the old one
-            resetSession()
-            // and nothing that could bring the old one back survives it
-            clearRecovery()
-            return openConnection(address, identity, nickname, password, channel, retainIdentity)
-        } finally {
-            connecting = false
-        }
+        // The new session replaces whatever was left of the old one
+        resetSession()
+        return openConnection(address, identity, nickname, password, channel, retainIdentity)
     }
 
     /**
      * A session starts over: whatever was left of the previous one — a
-     * running retry loop, a restore, the closed flag — is dropped here.
+     * running retry loop, the closed flag — is dropped here.
      */
     private fun resetSession() {
         reconnectJob?.cancel()
         reconnectJob = null
-        resumeJob?.cancel()
-        resumeJob = null
         _sessionClosed.value = false
         sessionWasUp = false
         lastChannelId = null
         rejoinTarget = null
         rejoinGeneration++
-        resumedInBackground = false
-        checkpoint = null
         // The chat starts over from what was stored; nothing of the old
         // session's own bookkeeping carries over
         chat.close()
@@ -852,9 +686,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             // The server knows nothing about this session yet: every part of
             // it brings its own state up to date, from one place
             session.replay()
-            // From here the session is on record, so that it can be rebuilt
-            // if the process dies under it
-            onSessionReady()
             null
         } catch (e: Throwable) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -1028,8 +859,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     }
 
     /**
-     * Where the roster says we are becomes the place a reconnect returns to
-     * and the snapshot records.
+     * Where the roster says we are becomes the place a reconnect returns to.
      */
     private fun followRoster() {
         val myId = tsClient.clientId ?: return
@@ -1038,189 +868,14 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         if (rejoinTarget != null && where != rejoinTarget) return
         if (where == lastChannelId) return
         lastChannelId = where
-        saveCheckpoint()
-    }
-
-    /** True while a restore from the snapshot or the retry loop after a drop is under way. */
-    private val isRebuildingSession: Boolean
-        get() = resumeJob?.isActive == true || reconnectJob?.isActive == true
-
-    /** True while this process is busy with the session itself, and the watchdog must keep its hands off. */
-    val isSessionBusy: Boolean
-        get() = isStopping || connecting || isRebuildingSession || tsClient.isConnected
-
-    /**
-     * The connection is up and the server has been told everything. From
-     * here the session is on record — heartbeat, snapshot, watchdog alarm —
-     * so that it can be rebuilt if the process dies under it.
-     */
-    private fun onSessionReady() {
-        if (keepAlive.value != true || isStopping) return
-        keepAliveStats.recordHeartbeat()
-        keepAliveStats.resetResumeAttempts()
-        saveCheckpoint()
-        KeepAliveScheduler.schedule(applicationContext, KeepAlivePolicy.HEARTBEAT_INTERVAL_MS)
     }
 
     /**
-     * Every minute while the session is up: a heartbeat on disk, and with it
-     * a watchdog alarm, so that a process that gets killed is missed within
-     * the minute.
-     */
-    private fun startKeepAliveHeartbeat() {
-        serviceScope.launch {
-            while (true) {
-                delay(KeepAlivePolicy.HEARTBEAT_INTERVAL_MS)
-                if (keepAlive.value != true || isStopping || !tsClient.isConnected) continue
-                keepAliveStats.recordHeartbeat()
-                saveCheckpoint()
-                KeepAliveScheduler.schedule(applicationContext, KeepAlivePolicy.HEARTBEAT_INTERVAL_MS)
-            }
-        }
-    }
-
-    /**
-     * Writes the snapshot, unless the one on disk already says the same. The
-     * write itself is off the main thread and looked at again on the way: a
-     * slow one must not overwrite a channel change, or undo a disconnect.
-     */
-    private fun saveCheckpoint() {
-        val address = lastConnectAddress ?: return
-        val nickname = lastConnectNickname ?: return
-        if (keepAlive.value != true || isStopping || !tsClient.isConnected) return
-        val channel = lastChannelId
-        val previous = checkpoint
-        if (previous != null && previous.channelId == channel && snapshots.exists()) return
-        val snapshot = SessionSnapshot(address, nickname, lastConnectPassword, channel, System.currentTimeMillis())
-        checkpoint = snapshot
-        serviceScope.launch(Dispatchers.IO) {
-            val saved = snapshots.save(snapshot) { checkpoint === snapshot && keepAlive.value == true && !isStopping }
-            if (!saved) withContext(Dispatchers.Main) {
-                // Not on disk; the next look at the session writes it again
-                if (checkpoint === snapshot) checkpoint = null
-            }
-        }
-    }
-
-    /** Ends the session's record: nothing is left on disk or in the alarm queue that could bring it back. */
-    private fun clearRecovery() {
-        checkpoint = null
-        KeepAliveScheduler.cancel(applicationContext)
-        snapshots.clear()
-        // The silence that follows is on purpose
-        keepAliveStats.recordCleanShutdown()
-    }
-
-    /**
-     * Rebuilds the session the snapshot describes: after the process was
-     * killed (a sticky restart, or the watchdog's alarm), after a reboot or
-     * an app update (the watchdog receiver), or because the home screen
-     * found the session still waiting. Two tries are made here; if both
-     * fail the session is left to the next alarm instead of being spun on,
-     * which keeps a phone that is simply offline from burning its battery.
-     *
-     * @param posted whether the service is in the foreground already; null
-     *        when nothing was posted yet (a sticky restart)
-     * @param startId the start this resume answers for. The service is
-     *        stopped under that id when nothing comes of it
-     */
-    private fun startResume(posted: Boolean?, startId: Int) {
-        resetSession()
-        resumeJob = serviceScope.launch {
-            var foreground = posted == true
-            var restored = false
-            try {
-                // A sticky restart carries no deadline: nothing is posted before the switch is known
-                val enabled = keepAlive.first { it != null } == true
-                if (!enabled) {
-                    // Switched off: nothing may bring this session back now
-                    clearRecovery()
-                    return@launch
-                }
-                val snapshot = withContext(Dispatchers.IO) { snapshots.load() } ?: return@launch
-                // A session that went quiet long ago is not a call that was interrupted
-                if (!KeepAlivePolicy.isFresh(keepAliveStats.lastHeartbeatAt, System.currentTimeMillis())) {
-                    Log.i(TAG, "Session snapshot is older than ${KeepAlivePolicy.SNAPSHOT_MAX_AGE_MS / 60_000} minutes; not restoring it")
-                    clearRecovery()
-                    return@launch
-                }
-                val attempts = keepAliveStats.resumeAttempts()
-                if (attempts >= KeepAlivePolicy.MAX_RESUME_ATTEMPTS) {
-                    Log.w(TAG, "Resume budget exhausted after $attempts attempts; closing session")
-                    clearRecovery()
-                    return@launch
-                }
-                // The next check is armed before anything slow happens: the
-                // alarm that woke us was one-shot
-                KeepAliveScheduler.schedule(applicationContext, KeepAlivePolicy.retryDelayMs(attempts))
-                keepAliveStats.recordResumeAttempt()
-                if (posted == null) foreground = startServiceForeground()
-                // The platform would not have us in the foreground. A service
-                // without it is stopped within minutes and takes the session
-                // with it, so there is nothing to connect here; the next
-                // alarm tries again
-                if (!foreground) return@launch
-                resumedInBackground = !TsDroidApp.isAppForeground
-
-                // The snapshot is, as far as reconnect() is concerned, what
-                // the last connect was — including where we were, so that the
-                // channel we land in first does not pass for where we are
-                lastConnectAddress = snapshot.address
-                lastConnectNickname = snapshot.nickname
-                lastConnectPassword = snapshot.password
-                lastConnectChannel = null
-                lastChannelId = snapshot.channelId
-                rejoinTarget = snapshot.channelId
-                for (attempt in 1..KeepAlivePolicy.ATTEMPTS_PER_WAKE) {
-                    if (isStopping || keepAlive.value != true) return@launch
-                    val failure = reconnect()
-                    if (failure == null) {
-                        restored = true
-                        keepAliveStats.recordResurrection()
-                        rejoinChannel(snapshot.channelId)
-                        return@launch
-                    }
-                    Log.w(TAG, "Session recovery failed (round ${attempts + 1}, try $attempt)", failure)
-                    if (attempt < KeepAlivePolicy.ATTEMPTS_PER_WAKE) delay(KeepAlivePolicy.ATTEMPT_GAP_MS)
-                }
-            } finally {
-                resumeRequested = false
-                // The snapshot stays: it is what the next alarm tries with
-                if (!restored && isActive && !isStopping) finishWithoutSession(startId)
-            }
-        }
-    }
-
-    /**
-     * Nothing connected and nothing to show: leave the foreground and stop.
-     * The snapshot is not touched — it is what the next alarm tries with.
-     */
-    private fun finishWithoutSession(startId: Int) {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        // Only if nothing newer has come in since: a start by the user keeps the service
-        stopSelf(startId)
-    }
-
-    /**
-     * The user is back on screen: what a start from the background was not
-     * allowed is allowed now.
-     *
-     * A session rebuilt while the app was away may be running under a
-     * narrowed service type, with a microphone the platform only lends to
-     * what is on screen — a recorder opened in the background stays bound by
-     * that for as long as it lives. The full type is declared again and the
-     * microphone reopened, instead of leaving it to the next reconnect.
+     * The user is back on screen: the floating window is for the background only.
      */
     fun onAppForeground() {
         if (isStopping) return
         floatingOverlay.setAppInForeground(true)
-        if (foregroundTypes >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && foregroundTypes != foregroundServiceType()) {
-            startServiceForeground()
-        }
-        if (!resumedInBackground) return
-        resumedInBackground = false
-        if (tsClient.isConnected) restartCapture("back in the foreground")
-        updateNotification()
     }
 
     /** The app left the screen: the floating window (if enabled and permitted) belongs to the background now. */
@@ -1274,17 +929,12 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         // No retry may outlive the session it belonged to
         reconnectJob?.cancel()
         reconnectJob = null
-        resumeJob?.cancel()
-        resumeJob = null
         rejoinTarget = null
         rejoinGeneration++
-        resumedInBackground = false
         _sessionClosed.value = true
         if (instance == this) {
             instance = null
         }
-        // The session is over on purpose: nothing is left that could bring it back
-        clearRecovery()
         releaseVoiceLocks()
         hideFloatingWindow()
         audioBridge.stopCapture()
@@ -1325,26 +975,9 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         }
     }
 
-    /**
-     * Removing the app from the recents screen must not end a call: it is
-     * the one gesture every system's cleaner has. While the keep-alive is on
-     * the session stays up, and because some systems kill the process a
-     * moment after this callback, a short-delay watchdog alarm is armed at
-     * the same time. If the process survives, the alarm finds it busy and
-     * does nothing. With the keep-alive off, the swipe ends the session, as
-     * before.
-     */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // A session that is merely reconnecting is still the user's session
-        val sessionInProgress = !isStopping &&
-            (connecting || tsClient.isConnected || resumeJob?.isActive == true || reconnectJob?.isActive == true)
-        if (sessionInProgress && keepAlive.value == true) {
-            Log.i(TAG, "Task removed; keeping the session alive and arming the watchdog")
-            KeepAliveScheduler.schedule(applicationContext, KeepAlivePolicy.TASK_REMOVED_DELAY_MS)
-        } else {
-            Log.d(TAG, "Task removed; disconnecting foreground TS session")
-            disconnectAndStop()
-        }
+        Log.d(TAG, "Task removed; disconnecting foreground TS session")
+        disconnectAndStop()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -1359,11 +992,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
 
     override fun onDestroy() {
         instance = null
-        // Taken by the system with the session still live — nothing of ours
-        // stops without going through prepareToStop: the watchdog brings it back
-        if (!isStopping && tsClient.isConnected && keepAlive.value == true && snapshots.exists()) {
-            KeepAliveScheduler.schedule(applicationContext, KeepAlivePolicy.TASK_REMOVED_DELAY_MS)
-        }
         serviceViewModelStore.clear()
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
@@ -1389,28 +1017,4 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         releaseSessionIdentity()
         super.onDestroy()
     }
-}
-
-/**
- * The service type sets to try, widest first.
- *
- * `specialUse` is the one type no start restriction applies to, which is why
- * it is the last resort rather than the first: the narrower the declaration,
- * the more a system's cleaner feels entitled to help the process along.
- *
- * @param sdkInt the platform to choose for; a parameter so the ladder can be
- *        pinned for every version from one test
- */
-internal fun foregroundTypeCandidates(full: Int, sdkInt: Int = Build.VERSION.SDK_INT): List<Int> {
-    val candidates = mutableListOf(full)
-    val withoutMicrophone = full and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()
-    if (withoutMicrophone != full) candidates += withoutMicrophone
-    if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        val specialUse = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        val minimal = withoutMicrophone and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK.inv()
-        if (minimal != withoutMicrophone && minimal != 0) candidates += minimal
-        // Only where the full type asked for it: a type the manifest does not declare is refused anyway
-        if (full and specialUse != 0 && candidates.none { it == specialUse }) candidates += specialUse
-    }
-    return candidates.distinct().filter { it != 0 }
 }

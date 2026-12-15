@@ -23,7 +23,6 @@ import dev.tsdroid.han.R
 import dev.tsdroid.data.BookmarkStore
 import dev.tsdroid.data.ServerBookmark
 import dev.tsdroid.data.ServerErrorText
-import dev.tsdroid.data.SessionSnapshotStore
 import dev.tsdroid.data.SettingsStore
 import dev.tsdroid.service.TsConnectionService
 import dev.tslib.Channel
@@ -33,7 +32,6 @@ import dev.tslib.ConnectionState
 import dev.tslib.Identity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,7 +40,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 class ConnectionViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,10 +48,6 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         private const val MIN_NICKNAME_LENGTH = 3
         /** Survit aux recréations du ViewModel dans le même processus. */
         private var autoReconnectAttempted = false
-
-        /** How long the home screen follows a session being rebuilt before it leaves the user to their own devices. */
-        private const val RESTORE_FOLLOW_TIMEOUT_MS = 30_000L
-        private const val RESTORE_POLL_MS = 250L
     }
 
     private val bookmarkStore = BookmarkStore(application)
@@ -272,32 +265,6 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         _error.value = null
         onConnected()
         return true
-    }
-
-    /**
-     * The home screen appears and the service holds no session: one may
-     * still be on its way back — being rebuilt from the snapshot, or retrying
-     * after a drop. If nothing is bringing it back yet and the keep-alive
-     * left a snapshot, that is asked for now — the app being on screen is
-     * the moment the platform puts the fewest limits on it — and the call
-     * screen opens once the session is up.
-     */
-    fun resumeInterruptedSession(onConnected: () -> Unit) {
-        viewModelScope.launch {
-            val context = getApplication<Application>()
-            if (!TsConnectionService.isRebuilding) {
-                // One small file: is there a session to bring back at all
-                val waiting = withContext(Dispatchers.IO) { SessionSnapshotStore(context).exists() }
-                if (!waiting || !TsConnectionService.requestResume(context)) return@launch
-            }
-            val ended = withTimeoutOrNull(RESTORE_FOLLOW_TIMEOUT_MS) {
-                while (TsConnectionService.isRebuilding) delay(RESTORE_POLL_MS)
-            } != null
-            // A connect of the user's own may have taken over while the
-            // restore was under way; the screen is then that connect's to fill
-            if (!ended || _connectionState.value != ConnectionState.DISCONNECTED) return@launch
-            resumeExistingConnection(onConnected)
-        }
     }
 
     fun connectBookmark(bookmark: ServerBookmark, onConnected: () -> Unit) {

@@ -1,13 +1,11 @@
 package dev.tsdroid.ui.screen
 
 import android.app.Activity
-import android.app.AlarmManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -691,7 +689,6 @@ fun ChatSection(
     val settingsStore = remember { SettingsStore(context) }
     val showLinkThumbnails by settingsStore.showLinkThumbnails.collectAsStateWithLifecycle(initialValue = false)
     val autoLoadImages by settingsStore.autoLoadImages.collectAsStateWithLifecycle(initialValue = false)
-    val keepAlive by settingsStore.keepAlive.collectAsStateWithLifecycle(initialValue = true)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -706,15 +703,6 @@ fun ChatSection(
                 checked = autoReconnect,
                 onCheckedChange = onAutoReconnectChange,
             )
-            // 被系统回收后自动恢复：默认开启，关闭即清掉本地会话快照
-            SettingsSwitchRow(
-                label = stringResource(R.string.keep_alive),
-                checked = keepAlive,
-                onCheckedChange = { scope.launch { settingsStore.setKeepAlive(it) } },
-            )
-            if (keepAlive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                ExactAlarmRow(context)
-            }
             SettingsSwitchRow(
                 label = stringResource(R.string.show_link_thumbnails),
                 checked = showLinkThumbnails,
@@ -779,61 +767,6 @@ private fun SettingsClickableRow(
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         trailing()
-    }
-}
-
-/**
- * 「精确闹钟」权限的入口与状态（Android 12+）。精确闹钟能把进程被杀后的
- * 恢复立即叫醒；未授权时只能靠系统批量唤醒，恢复会延迟数分钟。
- */
-@Composable
-private fun ExactAlarmRow(context: Context) {
-    var allowed by remember { mutableStateOf(canScheduleExactAlarms(context)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        allowed = canScheduleExactAlarms(context)
-    }
-    SettingsClickableRow(
-        label = stringResource(R.string.exact_alarm_permission),
-        onClick = {
-            try {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                        Uri.parse("package:${context.packageName}"),
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            } catch (_: Exception) {
-                // Some builds have no such page: the app's own details page is the fallback
-                openAppDetails(context)
-            }
-        },
-        trailing = {
-            Text(
-                text = stringResource(
-                    if (allowed) R.string.exact_alarm_allowed else R.string.exact_alarm_denied,
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (allowed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-            )
-        },
-    )
-    if (!allowed) {
-        Text(
-            text = stringResource(R.string.exact_alarm_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-        )
-    }
-}
-
-private fun canScheduleExactAlarms(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-    val manager = context.getSystemService(AlarmManager::class.java) ?: return false
-    return try {
-        manager.canScheduleExactAlarms()
-    } catch (_: Exception) {
-        false
     }
 }
 

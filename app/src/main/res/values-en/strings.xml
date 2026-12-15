@@ -128,11 +128,6 @@
     <string name="corner_radius">Corner radius</string>
     <string name="corner_radius_value">%1$d dp</string>
     <string name="reduced_motion">Reduce motion</string>
-    <string name="keep_alive">Auto-restore after the system reclaims the app</string>
-    <string name="exact_alarm_permission">Exact alarm permission</string>
-    <string name="exact_alarm_allowed">Allowed</string>
-    <string name="exact_alarm_denied">Not allowed</string>
-    <string name="exact_alarm_hint">Without it the system batches wake-ups, so recovery after a kill may be several minutes late</string>
     <string name="noise_suppression">Noise suppression</string>
     <string name="noise_suppression_low">Low</string>
     <string name="noise_suppression_moderate">Medium</string>

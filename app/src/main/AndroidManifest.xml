@@ -12,10 +12,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <!-- 后台恢复：开机、应用更新后按会话快照重建通话，
-         以及精确闹钟看门狗（进程被系统回收后由 AlarmManager 把服务叫回来） -->
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
         android:name="dev.tsdroid.TsDroidApp"
@@ -43,20 +39,6 @@
             android:foregroundServiceType="microphone|mediaPlayback|specialUse"
             android:exported="false">
         </service>
-
-        <!-- 闹钟、开机、应用更新、精确闹钟授权变化，都走同一条会话恢复路径 -->
-        <receiver
-            android:name="dev.tsdroid.service.ConnectionWatchdogReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
-                <!-- 部分机型用这两条代替 BOOT_COMPLETED -->
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
-            </intent-filter>
-        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

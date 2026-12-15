@@ -128,11 +128,6 @@
     <string name="corner_radius">圆角</string>
     <string name="corner_radius_value">%1$d dp</string>
     <string name="reduced_motion">减少动效</string>
-    <string name="keep_alive">被系统回收后自动恢复</string>
-    <string name="exact_alarm_permission">精确闹钟权限</string>
-    <string name="exact_alarm_allowed">已允许</string>
-    <string name="exact_alarm_denied">未允许</string>
-    <string name="exact_alarm_hint">未允许时只能靠系统批量唤醒，进程被杀后的恢复可能延迟数分钟</string>
     <string name="noise_suppression">降噪档位</string>
     <string name="noise_suppression_low">低</string>
     <string name="noise_suppression_moderate">中</string>
