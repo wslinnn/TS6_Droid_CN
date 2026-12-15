@@ -25,6 +25,7 @@ import dev.tsdroid.data.overlayChatPreview
 import dev.tsdroid.han.R
 import dev.tsdroid.ui.component.ChannelTreeRow
 import dev.tsdroid.ui.component.channelRows
+import dev.tsdroid.ui.component.expandedAncestors
 import dev.tsdroid.ui.theme.TsDroidTheme
 import dev.tsdroid.viewmodel.ChatMessage
 import dev.tslib.Channel
@@ -52,6 +53,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -190,6 +192,8 @@ class FloatingOverlay<H>(
     private var panelView by mutableStateOf(OverlayView.MEMBERS)
     private var collapsedChannels by mutableStateOf<Set<Long>>(emptySet())
     private var passwordChannelId by mutableStateOf<Long?>(null)
+    /** The channel whose password-less move this window asked for; a refusal of it is what opens the password field. */
+    private var pendingPasswordChannel: Long? = null
     private var talkHeld by mutableStateOf(false)
     private var captureStatus by mutableStateOf(CaptureStatus.IDLE)
 
@@ -282,18 +286,35 @@ class FloatingOverlay<H>(
         tsClient.users.onEach {
             updateChannelName()
             refreshActiveSpeakerName()
+            val here = myChannelId()
             // Arrived in the channel that asked for a password: the field has done its job
-            if (passwordChannelId != null && myChannelId() == passwordChannelId) {
+            if (passwordChannelId != null && here == passwordChannelId) {
                 closeKeyboardAndInput()
             }
+            // Arrived where a move without a password was headed: no refusal is coming
+            if (pendingPasswordChannel == here) pendingPasswordChannel = null
         }.launchIn(scope)
 
         tsClient.channels.onEach {
             updateChannelName()
         }.launchIn(scope)
 
-        // The server refused a password-less move: ask for the password inline
+        // The server refused a password-less move: ask for the password inline.
+        // Only for a move this window made from its channel list, though. The
+        // main screen and the service's way back after a reconnect are
+        // refused just the same, and a prompt left by one of those would sit
+        // in a hidden window until it next shows — and then take the focus
+        // and the keyboard away from whatever app was in front
         tsClient.channelPasswordRequired.onEach { channelId ->
+            val own = passwordPromptIsOwn(
+                pendingChannelId = pendingPasswordChannel,
+                refusedChannelId = channelId,
+                windowShown = overlayView != null,
+                channelsShown = isExpanded && panelView == OverlayView.CHANNELS,
+            )
+            if (!own) return@onEach
+            pendingPasswordChannel = null
+            collapsedChannels = expandedAncestors(tsClient.channels.value, collapsedChannels, channelId)
             passwordChannelId = channelId
         }.launchIn(scope)
 
@@ -450,6 +471,7 @@ class FloatingOverlay<H>(
         // The next time it appears it should be the bubble again, not a panel the user left open
         isExpanded = false
         passwordChannelId = null
+        pendingPasswordChannel = null
         if (panelView == OverlayView.CHAT) panelView = OverlayView.MEMBERS
     }
 
@@ -519,6 +541,7 @@ class FloatingOverlay<H>(
         isExpanded = !isExpanded
         if (!isExpanded) {
             passwordChannelId = null
+            pendingPasswordChannel = null
             if (panelView == OverlayView.CHAT) panelView = OverlayView.MEMBERS
         }
     }
@@ -627,13 +650,17 @@ class FloatingOverlay<H>(
 
     /** A channel row was tapped: try without a password; a refusal opens the inline field. */
     private fun onChannelClick(channel: Channel) {
-        passwordChannelId = null
         closeKeyboardAndInput()
+        // From here on a refusal of this move is this window's to answer
+        // (see the `channelPasswordRequired` collector)
+        pendingPasswordChannel = channel.id
         tsClient.moveToChannel(channel.id)
     }
 
     private fun submitChannelPassword(channelId: Long, password: String) {
         if (password.isEmpty()) return
+        // A wrong password is refused the same way: the field stays for another try
+        pendingPasswordChannel = channelId
         tsClient.moveToChannel(channelId, password)
     }
 
@@ -1072,15 +1099,22 @@ class FloatingOverlay<H>(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             PanelTab(stringResource(R.string.overlay_tab_members), panelView == OverlayView.MEMBERS) {
-                panelView = OverlayView.MEMBERS
+                selectTab(OverlayView.MEMBERS)
             }
             PanelTab(stringResource(R.string.overlay_tab_channels), panelView == OverlayView.CHANNELS) {
-                panelView = OverlayView.CHANNELS
+                selectTab(OverlayView.CHANNELS)
             }
             PanelTab(stringResource(R.string.overlay_tab_chat), panelView == OverlayView.CHAT) {
-                panelView = OverlayView.CHAT
+                selectTab(OverlayView.CHAT)
             }
         }
+    }
+
+    /** Another list is shown: a password prompt belongs to the channel list and does not travel with it. */
+    private fun selectTab(view: OverlayView) {
+        if (view != OverlayView.CHANNELS) closeKeyboardAndInput()
+        pendingPasswordChannel = null
+        panelView = view
     }
 
     @Composable
@@ -1188,19 +1222,26 @@ class FloatingOverlay<H>(
             EmptyHint(stringResource(R.string.overlay_channels_empty))
             return
         }
+        val listState = rememberLazyListState()
         val focusRequester = remember { FocusRequester() }
         // The password field is the only text input in the window; the window
         // only takes focus (needed for the IME) while it is open
         LaunchedEffect(passwordChannelId) {
             setKeyboardVisible(passwordChannelId != null)
-            if (passwordChannelId != null) {
-                focusRequester.requestFocus()
-            }
+            val target = passwordChannelId ?: return@LaunchedEffect
+            // A lazy list composes only the rows on screen. Bring the row
+            // being asked about into view when it is not: the field on it is
+            // what takes the focus, and there is nothing to focus before the
+            // row is composed
+            val index = rows.indexOfFirst { it.channel.id == target }
+            val onScreen = listState.layoutInfo.visibleItemsInfo.any { it.index == index }
+            if (index >= 0 && !onScreen) listState.scrollToItem(index)
+            focusRequester.requestFocusIfThere()
         }
         DisposableEffect(Unit) {
             onDispose { setKeyboardVisible(false) }
         }
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp), state = listState) {
             items(rows, key = { it.channel.id }) { row ->
                 Column {
                     ChannelTreeRow(
@@ -1228,6 +1269,12 @@ class FloatingOverlay<H>(
     @Composable
     private fun InlinePasswordField(focusRequester: FocusRequester, onSubmit: (String) -> Unit) {
         var text by remember { mutableStateOf("") }
+        // The field asks for the focus itself as well: being composed means
+        // its row is on screen, so by now there is a node to focus — which is
+        // not certain where the panel asks
+        LaunchedEffect(Unit) {
+            focusRequester.requestFocusIfThere()
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1495,6 +1542,28 @@ class FloatingOverlay<H>(
         private const val POSITION_PREFS = "floating_window_prefs"
     }
 }
+
+/** [FocusRequester.requestFocus] for a field that may not be composed: nothing happens then, instead of a crash. */
+private fun FocusRequester.requestFocusIfThere() {
+    runCatching { requestFocus() }
+}
+
+/**
+ * Whether a password refusal from the server is the floating window's own to
+ * answer with its inline field.
+ *
+ * It is when the window asked for the move — a channel row was tapped, or a
+ * password was submitted from the field — from the channel list, and that
+ * list is still on screen. Every other refusal (the main screen's move, the
+ * service's way back into a protected channel after a reconnect) belongs to
+ * whoever made the move.
+ */
+internal fun passwordPromptIsOwn(
+    pendingChannelId: Long?,
+    refusedChannelId: Long,
+    windowShown: Boolean,
+    channelsShown: Boolean,
+): Boolean = windowShown && channelsShown && pendingChannelId == refusedChannelId
 
 /**
  * Splits a drag delta into whole pixels to move the window by now, and the

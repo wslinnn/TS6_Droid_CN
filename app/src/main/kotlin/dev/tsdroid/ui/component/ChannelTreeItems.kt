@@ -70,6 +70,23 @@ internal fun channelRows(channels: List<Channel>, collapsed: Set<Long>): List<Ch
 }
 
 /**
+ * [collapsed] with the folded parents of [channelId] opened, so that the
+ * channel's own row — and whatever is drawn on it — can be on screen.
+ */
+internal fun expandedAncestors(channels: List<Channel>, collapsed: Set<Long>, channelId: Long): Set<Long> {
+    var opened = collapsed
+    val byId = channels.associateBy { it.id }
+    var parent = byId[channelId]?.parentId ?: return opened
+    // Each step removes one id from `opened`, so a parent chain that loops on
+    // corrupt data ends here rather than spinning
+    while (parent != 0L && parent in opened) {
+        opened = opened - parent
+        parent = byId[parent]?.parentId ?: break
+    }
+    return opened
+}
+
+/**
  * One line of a channel tree: the fold arrow (only where there is something
  * to fold), the name indented by depth, and [trailing] at the end of the row.
  *
