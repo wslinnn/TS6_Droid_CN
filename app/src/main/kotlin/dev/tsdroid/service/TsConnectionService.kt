@@ -166,6 +166,9 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     /** Which return owns [rejoinTarget] right now; an older one must not clear it on its way out. */
     private var rejoinGeneration = 0
 
+    /** The wait of the current return to [rejoinTarget]; cancelled with the session it belongs to. */
+    private var rejoinJob: Job? = null
+
     // Debounce for "user is whispering" toasts (one per whisper burst)
     private var lastWhisperNotifyAt = 0L
 
@@ -646,11 +649,20 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         _sessionClosed.value = false
         sessionWasUp = false
         lastChannelId = null
-        rejoinTarget = null
-        rejoinGeneration++
+        cancelRejoin()
         // The chat starts over from what was stored; nothing of the old
         // session's own bookkeeping carries over
         chat.close()
+    }
+
+    /** Calls off the return to the pre-drop channel; no move of the session being ended may still land. */
+    private fun cancelRejoin() {
+        // The bump first: the cancelled wait runs its cleanup a moment later
+        // and must not clear what a newer return has set by then
+        rejoinGeneration++
+        rejoinJob?.cancel()
+        rejoinJob = null
+        rejoinTarget = null
     }
 
     /** The connect itself, shared by a new session and by [reconnect]. */
@@ -830,33 +842,38 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
      */
     private fun rejoinChannel(targetChannelId: Long?) {
         if (targetChannelId == null) return
+        // A return still waiting from an earlier reconnect must not move the
+        // session this one belongs to
+        rejoinJob?.cancel()
         val generation = ++rejoinGeneration
         rejoinTarget = targetChannelId
-        serviceScope.launch {
+        rejoinJob = serviceScope.launch {
             try {
-                val deadline = System.currentTimeMillis() + REJOIN_CHANNEL_TIMEOUT_MS
-                var moveIssued = false
-                while (true) {
-                    val myChannelId = tsClient.users.value.find { it.id == tsClient.clientId }?.channelId
-                    when (rejoinStep(targetChannelId, tsClient.channels.value.isNotEmpty(), myChannelId)) {
-                        RejoinStep.MOVE -> if (!moveIssued) {
-                            // Sent once. A refusal — a channel that needs its
-                            // password — has to stay one refusal, not repeat
-                            // on every poll
-                            moveIssued = true
-                            Log.i(TAG, "Rejoining pre-drop channel $targetChannelId")
-                            tsClient.moveToChannel(targetChannelId, null)
-                        }
-                        RejoinStep.DONE -> return@launch
-                        RejoinStep.WAIT -> Unit
+                val end = returnToChannel(
+                    target = targetChannelId,
+                    current = { generation == rejoinGeneration && !isStopping },
+                    look = {
+                        rejoinStep(
+                            targetChannelId,
+                            tsClient.channels.value.isNotEmpty(),
+                            tsClient.users.value.find { it.id == tsClient.clientId }?.channelId,
+                        )
+                    },
+                    move = {
+                        Log.i(TAG, "Rejoining pre-drop channel $targetChannelId")
+                        tsClient.moveToChannel(targetChannelId, null)
+                    },
+                    timeoutMs = REJOIN_CHANNEL_TIMEOUT_MS,
+                    pollMs = REJOIN_CHANNEL_POLL_MS,
+                    now = System::currentTimeMillis,
+                )
+                // A return that was called off says nothing about the session now on screen
+                if (generation == rejoinGeneration) {
+                    when (end) {
+                        RejoinEnd.MOVED -> Log.w(TAG, "Returning to channel $targetChannelId was refused or did not complete; staying where we are")
+                        RejoinEnd.NOT_MOVED -> Log.w(TAG, "Channel list never synced within ${REJOIN_CHANNEL_TIMEOUT_MS}ms; staying in default channel")
+                        else -> Unit
                     }
-                    if (System.currentTimeMillis() >= deadline) break
-                    delay(REJOIN_CHANNEL_POLL_MS)
-                }
-                if (moveIssued) {
-                    Log.w(TAG, "Returning to channel $targetChannelId was refused or did not complete; staying where we are")
-                } else {
-                    Log.w(TAG, "Channel list never synced within ${REJOIN_CHANNEL_TIMEOUT_MS}ms; staying in default channel")
                 }
             } finally {
                 // Over, one way or the other: from here the roster says where
@@ -864,6 +881,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
                 // while this one was on its way out: the target is its hands now
                 if (generation == rejoinGeneration) {
                     rejoinTarget = null
+                    rejoinJob = null
                     followRoster()
                 }
             }
@@ -941,8 +959,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         // No retry may outlive the session it belonged to
         reconnectJob?.cancel()
         reconnectJob = null
-        rejoinTarget = null
-        rejoinGeneration++
+        cancelRejoin()
         _sessionClosed.value = true
         if (instance == this) {
             instance = null

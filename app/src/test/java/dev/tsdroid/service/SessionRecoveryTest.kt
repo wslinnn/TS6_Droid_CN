@@ -143,4 +143,97 @@ class SessionRecoveryTest {
         assertEquals(DONE, rejoinStep(target = null, channelsReady = false, myChannelId = null))
         assertEquals(DONE, rejoinStep(target = null, channelsReady = true, myChannelId = 3L))
     }
+
+    /** A return to channel 7 that answers every look with [step], on a clock that only moves while it waits. */
+    private class ReturnRun(var step: RejoinStep = WAIT) {
+        var current = true
+        var now = 0L
+        val moves = ArrayList<Long>()
+        val looks = ArrayList<RejoinStep>()
+
+        suspend fun run(target: Long? = 7L): RejoinEnd = returnToChannel(
+            target = target,
+            current = { current },
+            look = { looks.add(step); step },
+            move = { moves.add(target!!) },
+            timeoutMs = 8_000L,
+            pollMs = 400L,
+            now = { now },
+            pause = { now += it },
+        )
+    }
+
+    @Test
+    fun `the return waits for the sync, moves once and ends once we are there`() = runBlocking {
+        // Not synced for two looks; still elsewhere on the two after the move, then in the channel
+        val looks = ArrayDeque(listOf(WAIT, WAIT, MOVE, MOVE, DONE))
+        val moves = ArrayList<Long>()
+
+        val end = returnToChannel(
+            target = 7L,
+            current = { true },
+            look = { looks.removeFirst() },
+            move = { moves.add(7L) },
+            timeoutMs = 8_000L,
+            pollMs = 400L,
+            now = { 0L },
+            pause = { },
+        )
+
+        assertEquals(RejoinEnd.ARRIVED, end)
+        assertEquals(listOf(7L), moves)
+    }
+
+    @Test
+    fun `a refused move stays one move, and the wait runs out after it`() = runBlocking {
+        val run = ReturnRun(step = MOVE)
+
+        assertEquals(RejoinEnd.MOVED, run.run())
+        assertEquals(listOf(7L), run.moves)
+    }
+
+    @Test
+    fun `a channel list that never syncs ends without a move`() = runBlocking {
+        val run = ReturnRun(step = WAIT)
+
+        assertEquals(RejoinEnd.NOT_MOVED, run.run())
+        assertTrue(run.moves.isEmpty())
+    }
+
+    @Test
+    fun `without a target the return has nothing to wait for`() = runBlocking {
+        val run = ReturnRun(step = DONE)
+
+        assertEquals(RejoinEnd.NOT_MOVED, run.run(target = null))
+        assertTrue(run.looks.isEmpty())
+    }
+
+    @Test
+    fun `a return that is no longer current moves nothing, and takes no look`() = runBlocking {
+        // Its session was ended, or a newer return took over, before it got going
+        val run = ReturnRun(step = MOVE).apply { current = false }
+
+        assertEquals(RejoinEnd.SUPERSEDED, run.run())
+        assertTrue(run.moves.isEmpty())
+        assertTrue(run.looks.isEmpty())
+    }
+
+    @Test
+    fun `a return called off while it waits moves nothing afterwards`() = runBlocking {
+        // The session ends during the first wait; the next look would find the list ready
+        val run = ReturnRun(step = WAIT)
+        val end = returnToChannel(
+            target = 7L,
+            current = { run.current },
+            look = { run.step },
+            move = { run.moves.add(7L) },
+            timeoutMs = 8_000L,
+            pollMs = 400L,
+            now = { run.now },
+            pause = { run.now += it; run.current = false; run.step = MOVE },
+        )
+
+        assertEquals(RejoinEnd.SUPERSEDED, end)
+        assertTrue(run.moves.isEmpty())
+    }
 }

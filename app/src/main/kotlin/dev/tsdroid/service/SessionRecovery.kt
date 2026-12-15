@@ -117,3 +117,62 @@ internal fun rejoinStep(
     myChannelId == target -> RejoinStep.DONE
     else -> RejoinStep.MOVE
 }
+
+/** How the return to the pre-drop channel ended. */
+internal enum class RejoinEnd {
+    /** We are in the channel. */
+    ARRIVED,
+
+    /** The move was sent; whether it took is not known by the time the wait ran out. */
+    MOVED,
+
+    /** The wait ran out before there was anything to move to. */
+    NOT_MOVED,
+
+    /** The return was called off: its session is over, or a newer one took over. */
+    SUPERSEDED,
+}
+
+/**
+ * Moves the new connection back to [target] once it has synced, looking at
+ * it every [pollMs] for at most [timeoutMs]. The return is a convenience,
+ * not a precondition: nothing here waits for it beyond that.
+ *
+ * The move is sent once — a refusal, a channel that needs its password, has
+ * to stay one refusal and not repeat on every poll — and only while
+ * [current] holds. It stops holding when the session the return belongs to
+ * is over, or when a later drop started a newer return: the channel list
+ * these looks read is the live one, so an old return left running would move
+ * whatever session is on screen now into the channel of the one before it.
+ *
+ * @param look one look at the new connection
+ * @param move sends the move to [target]
+ */
+internal suspend fun returnToChannel(
+    target: Long?,
+    current: () -> Boolean,
+    look: () -> RejoinStep,
+    move: () -> Unit,
+    timeoutMs: Long,
+    pollMs: Long,
+    now: () -> Long,
+    pause: suspend (Long) -> Unit = { delay(it) },
+): RejoinEnd {
+    if (target == null) return RejoinEnd.NOT_MOVED
+    val deadline = now() + timeoutMs
+    var moveIssued = false
+    // Checked right before every look and move, with no suspension in between
+    while (current()) {
+        when (look()) {
+            RejoinStep.MOVE -> if (!moveIssued) {
+                moveIssued = true
+                move()
+            }
+            RejoinStep.DONE -> return RejoinEnd.ARRIVED
+            RejoinStep.WAIT -> Unit
+        }
+        if (now() >= deadline) return if (moveIssued) RejoinEnd.MOVED else RejoinEnd.NOT_MOVED
+        pause(pollMs)
+    }
+    return RejoinEnd.SUPERSEDED
+}
