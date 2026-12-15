@@ -10,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,7 +47,17 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
+import dev.tsdroid.ui.theme.LocalNightMode
 import dev.tsdroid.ui.theme.LocalReducedMotion
+
+/**
+ * 底板与罩层的浓度。深色下要能压住动漫壁纸这类亮背景（否则模糊后偏亮灰、
+ * 浅色图标看不清），浅色下同样略加厚以压住文字与图案透出。
+ */
+internal const val DARK_PANE_ALPHA = 0.78f
+internal const val DARK_TINT_ALPHA = 0.70f
+internal const val LIGHT_PANE_ALPHA = 0.72f
+internal const val LIGHT_TINT_ALPHA = 0.52f
 
 /**
  * 悬浮玻璃底板色（bar 与 trailing 圆钮共用）：API 31+ 走实时背板模糊时只
@@ -57,25 +66,29 @@ import dev.tsdroid.ui.theme.LocalReducedMotion
  */
 @Composable
 internal fun floatingGlassPaneColor(dark: Boolean): Color =
-    if (dark) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f)
-    else Color.White.copy(alpha = 0.66f)
+    floatingGlassPaneColorFor(dark, MaterialTheme.colorScheme.surfaceContainerHigh)
 
-/** 实时背板模糊样式：28dp 强模糊 + 薄白罩 + 微噪点——糊而不白，透出背景色。 */
+internal fun floatingGlassPaneColorFor(dark: Boolean, surfaceContainerHigh: Color): Color =
+    if (dark) surfaceContainerHigh.copy(alpha = DARK_PANE_ALPHA)
+    else Color.White.copy(alpha = LIGHT_PANE_ALPHA)
+
+/** 实时背板模糊样式：28dp 强模糊 + 深/浅罩 + 微噪点。 */
 @Composable
 internal fun floatingGlassHazeStyle(dark: Boolean): HazeStyle =
+    floatingGlassHazeStyleFor(dark, MaterialTheme.colorScheme.surfaceContainerHigh)
+
+internal fun floatingGlassHazeStyleFor(dark: Boolean, surfaceContainerHigh: Color): HazeStyle =
     if (dark) {
         HazeStyle(
-            backgroundColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tints = listOf(
-                HazeTint(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f)),
-            ),
+            backgroundColor = surfaceContainerHigh,
+            tints = listOf(HazeTint(surfaceContainerHigh.copy(alpha = DARK_TINT_ALPHA))),
             blurRadius = 28.dp,
             noiseFactor = 0.03f,
         )
     } else {
         HazeStyle(
             backgroundColor = Color.White,
-            tints = listOf(HazeTint(Color.White.copy(alpha = 0.42f))),
+            tints = listOf(HazeTint(Color.White.copy(alpha = LIGHT_TINT_ALPHA))),
             blurRadius = 28.dp,
             noiseFactor = 0.03f,
         )
@@ -112,7 +125,8 @@ fun FloatingTabBar(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
-    val dark = isSystemInDarkTheme()
+    // The app's own theme, not the system's: the two can differ (theme mode setting)
+    val dark = LocalNightMode.current
     val reducedMotion = LocalReducedMotion.current
 
     BoxWithConstraints(

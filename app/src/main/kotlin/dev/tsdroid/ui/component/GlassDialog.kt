@@ -8,7 +8,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +48,7 @@ import androidx.compose.ui.zIndex
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
+import dev.tsdroid.ui.theme.LocalNightMode
 import dev.tsdroid.ui.theme.LocalReducedMotion
 import kotlin.math.roundToInt
 
@@ -148,7 +148,7 @@ private fun GlassDialogPanel(
 ) {
     // Without this a dialog the user cannot dismiss with the back gesture is a trap
     BackHandler(enabled = true) { onDismissRequest() }
-    val dark = isSystemInDarkTheme()
+    val dark = LocalNightMode.current
     val haze = LocalGlassOverlayHaze.current
     Box(modifier = modifier.fillMaxSize().zIndex(8f)) {
         Box(
@@ -222,7 +222,7 @@ private fun GlassBottomSheetPanel(
     body: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(enabled = true) { onDismissRequest() }
-    val dark = isSystemInDarkTheme()
+    val dark = LocalNightMode.current
     val haze = LocalGlassOverlayHaze.current
     val reducedMotion = LocalReducedMotion.current
     // The offset is plain state while the finger is down (the sheet has to

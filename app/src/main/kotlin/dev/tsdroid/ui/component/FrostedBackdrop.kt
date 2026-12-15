@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.hazeEffect
+import dev.tsdroid.ui.theme.LocalNightMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -267,7 +267,8 @@ fun Modifier.frostedBackdrop(
     decorations: Boolean = false,
     paneColor: Color? = null,
 ): Modifier = composed {
-    val dark = isSystemInDarkTheme()
+    // The app's own theme, not the system's: the two can differ (theme mode setting)
+    val dark = LocalNightMode.current
     // 奶白底板路径不采样壁纸：跳过烘焙
     val sampledSource = if (paneColor != null) null else wallpaper
     val geo = AnimeWallpaperState.activeGeometry
@@ -418,7 +419,7 @@ fun GlassSurface(
     hazeStyle: HazeStyle? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalNightMode.current
     val rim = if (dark) {
         Brush.linearGradient(
             0f to Color.White.copy(alpha = 0.32f),

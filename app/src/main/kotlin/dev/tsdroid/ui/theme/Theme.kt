@@ -247,6 +247,15 @@ private fun materialShapes(radiusDp: Int): Shapes {
 /** True when the user switched off decoration-only animation in the settings. */
 val LocalReducedMotion = staticCompositionLocalOf { false }
 
+/**
+ * True when the app's resolved theme is dark.
+ *
+ * The theme mode setting decides this, and it can differ from the system's
+ * dark flag (dark in the app, light on the phone). Components that pick
+ * their own colours by dark/light must read this, not `isSystemInDarkTheme()`.
+ */
+val LocalNightMode = staticCompositionLocalOf { false }
+
 @Composable
 fun TsDroidTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -271,7 +280,10 @@ fun TsDroidTheme(
     val colorScheme = remember(seed, dark) { generateColorScheme(seed, dark) }
     val shapes = remember(cornerRadiusDp) { materialShapes(cornerRadiusDp) }
 
-    CompositionLocalProvider(LocalReducedMotion provides reducedMotion) {
+    CompositionLocalProvider(
+        LocalReducedMotion provides reducedMotion,
+        LocalNightMode provides dark,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = AppTypography,

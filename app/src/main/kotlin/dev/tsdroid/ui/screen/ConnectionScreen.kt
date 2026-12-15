@@ -8,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,6 +94,7 @@ import dev.tsdroid.ui.component.GlassSurface
 import dev.tsdroid.ui.component.WallpaperGeometry
 import dev.tsdroid.ui.component.floatingGlassHazeStyle
 import dev.tsdroid.ui.component.floatingGlassPaneColor
+import dev.tsdroid.ui.theme.LocalNightMode
 import dev.tsdroid.viewmodel.ConnectionViewModel
 import kotlinx.coroutines.launch
 
@@ -581,9 +581,9 @@ fun ConnectionScreen(
                         wallpaper = AnimeWallpaperState.activeBitmap.takeIf { animeBackground },
                         shape = CircleShape,
                         elevation = 14.dp,
-                        paneColor = floatingGlassPaneColor(isSystemInDarkTheme()),
+                        paneColor = floatingGlassPaneColor(LocalNightMode.current),
                         hazeState = hazeState,
-                        hazeStyle = floatingGlassHazeStyle(isSystemInDarkTheme()),
+                        hazeStyle = floatingGlassHazeStyle(LocalNightMode.current),
                         backgroundColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             .copy(alpha = 0.9f),
                         modifier = Modifier.size(52.dp),
