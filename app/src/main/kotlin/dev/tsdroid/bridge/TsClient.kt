@@ -69,6 +69,9 @@ class TsClient {
 
         /** TeamSpeak error id `client is flooding`: the server refused a burst and ignores us for a while. */
         private const val SERVER_FLOODING = 524
+
+        /** Native refusals in a row of one waiting change, after which it is left to the next connection or change. */
+        private const val MAX_SELF_UPDATE_RETRIES = 3
     }
 
     @Volatile
@@ -152,6 +155,9 @@ class TsClient {
     private val updateGate = ClientUpdateGate()
     private val passwordGate = ChannelPasswordGate()
     private var updateFlushJob: Job? = null
+
+    /** Native refusals in a row of one waiting change about ourselves; see [scheduleSelfUpdateRetry]. */
+    private var selfUpdateRefusals = 0
 
     private val _channelPasswordRequired = MutableSharedFlow<Long>(extraBufferCapacity = 16)
 
@@ -508,6 +514,7 @@ class TsClient {
                 _state.value = ConnectionState.CONNECTED
                 // The native layer has just re-sent our mute, away status and
                 // nickname; a change that was still waiting is owed nonetheless
+                selfUpdateRefusals = 0
                 updateGate.syncedWithServer()
                 scheduleSelfUpdateFlush()
             }
@@ -962,22 +969,59 @@ class TsClient {
      */
     private fun submitSelfUpdate(kind: SelfUpdate, value: String) {
         when (updateGate.request(kind, value, nowMs())) {
-            UpdateVerdict.SEND_NOW -> sendSelfUpdate(kind, value)
+            UpdateVerdict.SEND_NOW -> if (!sendSelfUpdate(kind, value)) scheduleSelfUpdateRetry()
             UpdateVerdict.DEFERRED -> scheduleSelfUpdateFlush()
             UpdateVerdict.UNCHANGED ->
                 Log.d(TAG, "$kind update dropped: the server already has it")
         }
     }
 
-    private fun sendSelfUpdate(kind: SelfUpdate, value: String) {
-        val c = client ?: return
-        when (kind) {
-            SelfUpdate.INPUT_MUTED -> c.setInputMuted(value.toBoolean())
-            SelfUpdate.AWAY -> {
-                val (away, message) = decodeAwayValue(value)
-                c.setAway(away, message)
+    /**
+     * Hands one change about ourselves to the native layer, and says whether
+     * it went out.
+     *
+     * False when the native layer refused it, as it does while the native
+     * layer is reconnecting; the gate has then taken the change back, so it
+     * is still owed. Without that the gate counted a refused change as sent,
+     * and the next `reconnected` dropped it as nothing new — the server kept
+     * the old state until the user happened to change it again.
+     */
+    private fun sendSelfUpdate(kind: SelfUpdate, value: String): Boolean {
+        val c = client
+        if (c == null) {
+            updateGate.sendFailed(kind)
+            return false
+        }
+        return try {
+            when (kind) {
+                SelfUpdate.INPUT_MUTED -> c.setInputMuted(value.toBoolean())
+                SelfUpdate.AWAY -> {
+                    val (away, message) = decodeAwayValue(value)
+                    c.setAway(away, message)
+                }
+                SelfUpdate.NICKNAME -> c.setNickname(value)
             }
-            SelfUpdate.NICKNAME -> c.setNickname(value)
+            selfUpdateRefusals = 0
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "$kind update did not go out; it waits for the connection", e)
+            updateGate.sendFailed(kind)
+            selfUpdateRefusals++
+            false
+        }
+    }
+
+    /**
+     * A change that did not go out goes out again on its own only while the
+     * connection is up: then the refusal was the native layer's own, and the
+     * next slot may well take it. While the connection is down, the
+     * `reconnected` event and the session replay are what bring it back — a
+     * timer would only knock on a closed door until then. [MAX_SELF_UPDATE_RETRIES]
+     * refusals in a row end it: something is wrong that waiting does not fix.
+     */
+    private fun scheduleSelfUpdateRetry() {
+        if (_state.value == ConnectionState.CONNECTED && selfUpdateRefusals < MAX_SELF_UPDATE_RETRIES) {
+            scheduleSelfUpdateFlush()
         }
     }
 
@@ -991,8 +1035,7 @@ class TsClient {
         updateFlushJob = clientCoroutineScope.launch {
             delay((dueAtMs - nowMs()).coerceAtLeast(0L))
             val (kind, value) = updateGate.takeDue(nowMs()) ?: return@launch
-            sendSelfUpdate(kind, value)
-            scheduleSelfUpdateFlush()
+            if (sendSelfUpdate(kind, value)) scheduleSelfUpdateFlush() else scheduleSelfUpdateRetry()
         }
     }
 
@@ -1000,6 +1043,7 @@ class TsClient {
     private fun onSessionEnded() {
         updateFlushJob?.cancel()
         updateFlushJob = null
+        selfUpdateRefusals = 0
         updateGate.forgetServerView()
         passwordGate.moveFinished()
     }

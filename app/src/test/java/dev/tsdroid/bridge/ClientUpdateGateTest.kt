@@ -152,6 +152,79 @@ class ClientUpdateGateTest {
     }
 
     @Test
+    fun `a send that did not go out is owed again`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        assertEquals(DEFERRED, gate.request(INPUT_MUTED, "true", t0 + 100L))
+        assertEquals(INPUT_MUTED to "true", gate.takeDue(t0 + 1_500L))
+
+        gate.sendFailed(INPUT_MUTED)
+
+        assertEquals(INPUT_MUTED to "true", gate.takeDue(t0 + 3_000L))
+        assertNull(gate.nextDueAtMs())
+        assertEquals(UNCHANGED, gate.request(INPUT_MUTED, "true", t0 + 3_100L))
+    }
+
+    @Test
+    fun `a failed send puts the slot back on what the server accepted`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.request(INPUT_MUTED, "true", t0 + 2_000L)
+
+        gate.sendFailed(INPUT_MUTED)
+
+        // The server still has "false": going back to it is no new command,
+        // and withdraws the change that did not leave
+        assertEquals(UNCHANGED, gate.request(INPUT_MUTED, "false", t0 + 2_100L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `after a native restore a change that did not go out still leaves`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.request(INPUT_MUTED, "true", t0 + 2_000L)
+        gate.sendFailed(INPUT_MUTED)
+
+        // The native layer re-sent what it was last given, "false"
+        gate.syncedWithServer()
+
+        assertEquals(0L, gate.nextDueAtMs())
+        assertEquals(INPUT_MUTED to "true", gate.takeDue(t0 + 2_100L))
+        assertEquals(UNCHANGED, gate.request(INPUT_MUTED, "true", t0 + 2_200L))
+    }
+
+    @Test
+    fun `a resend after a flood that fails leaves the server view unknown`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.flooded(t0 + 100L)
+        assertEquals(INPUT_MUTED to "false", gate.takeDue(t0 + 10_100L))
+
+        gate.sendFailed(INPUT_MUTED)
+
+        // Unknown, not "false": the same state is a command again
+        assertEquals(INPUT_MUTED to "false", gate.takeDue(t0 + 11_600L))
+    }
+
+    @Test
+    fun `the failure of one field leaves the others alone`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.request(AWAY, "true", t0 + 2_000L)
+
+        gate.sendFailed(INPUT_MUTED)
+
+        // Only the mute is owed again; the away change went out and stays sent
+        assertEquals(INPUT_MUTED to "false", gate.takeDue(t0 + 3_500L))
+        assertEquals(UNCHANGED, gate.request(AWAY, "true", t0 + 3_600L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `a failure with nothing sent is nothing`() {
+        gate.sendFailed(INPUT_MUTED)
+
+        assertNull(gate.nextDueAtMs())
+        assertEquals(SEND_NOW, gate.request(INPUT_MUTED, "true", t0))
+    }
+
+    @Test
     fun `away value carries flag and message, and a blank message is no message`() {
         assertEquals(encodeAwayValue(true, null), encodeAwayValue(true, "   "))
         assertEquals(true to "lunch", decodeAwayValue(encodeAwayValue(true, " lunch ")))

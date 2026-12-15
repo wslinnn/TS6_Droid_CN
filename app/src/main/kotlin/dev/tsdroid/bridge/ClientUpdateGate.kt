@@ -41,6 +41,9 @@ internal class ClientUpdateGate(
         /** What the server has accepted, or null when that is unknown. */
         var sent: String? = null
 
+        /** What [sent] was before the last send: what the server has again if that send is taken back. */
+        var sentBefore: String? = null
+
         /** The latest state waiting for a free slot. */
         var pending: String? = null
 
@@ -138,9 +141,23 @@ internal class ClientUpdateGate(
         if (!slotFree(nowMs)) return false
         val slot = slots.getValue(kind)
         slot.pending = null
+        slot.sentBefore = slot.sent
         slot.sent = value
         lastSentAtMs = nowMs
         return true
+    }
+
+    /**
+     * The change handed out last for [kind] never went out — the connection
+     * was not there to carry it. It is owed again, and the slot goes back to
+     * saying what the server did accept: a later reconnect must not take
+     * the failed value for sent and drop it as "nothing new".
+     */
+    fun sendFailed(kind: SelfUpdate) {
+        val slot = slots.getValue(kind)
+        val value = slot.sent ?: return
+        slot.pending = value
+        slot.sent = slot.sentBefore
     }
 }
 
