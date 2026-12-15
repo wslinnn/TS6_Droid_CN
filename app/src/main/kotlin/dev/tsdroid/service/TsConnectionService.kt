@@ -317,9 +317,12 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
                 )
             }
         }
-        // A refused command takes our last unconfirmed message back, whether
-        // or not a screen is there to show it
-        tsClient.commandErrors.onEach { chat.rollbackUnconfirmedOwn() }.launchIn(serviceScope)
+        // A refused chat message takes our last unconfirmed bubble back,
+        // whether or not a screen is there to show it. A refusal that cannot
+        // be about a chat message leaves the chat alone
+        tsClient.commandErrors
+            .onEach { if (refusalMayBeChat(it.returnCode)) chat.rollbackUnconfirmedOwn() }
+            .launchIn(serviceScope)
 
         // What the server is told about a session, in the order it is told:
         // our mute first, then the whisper route. The mute goes out as it is,

@@ -418,6 +418,14 @@ class ChatJournalTest {
     }
 
     @Test
+    fun `only a refusal that can be about a chat message takes a bubble back`() {
+        // Chat messages go out without a return code; a refusal that names
+        // one is about a file listing, a permission query or a change of ours
+        assertTrue(refusalMayBeChat(returnCode = null))
+        assertFalse(refusalMayBeChat(returnCode = 5))
+    }
+
+    @Test
     fun `closing writes everything out and the next session starts from the file`() {
         val journal = journal()
         journal.open("ts.example")

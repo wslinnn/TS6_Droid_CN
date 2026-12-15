@@ -135,9 +135,15 @@ class TsClient {
     /**
      * Server-side command failure. [code] is the TeamSpeak error id carried by
      * the native event (null when the native layer reported none); [message]
-     * is the server's English text.
+     * is the server's text.
+     *
+     * [returnCode] names the command the server answered, when that command
+     * was sent with a return code: a change about ourselves, a file listing,
+     * a permission query. It is null for a command sent without one — a chat
+     * message, a channel move. For the first kind the native layer has no
+     * sentence from the server, and [message] is the error's name instead.
      */
-    data class CommandError(val code: Int?, val message: String)
+    data class CommandError(val code: Int?, val message: String, val returnCode: Int? = null)
 
     // Concurrent callers may await the same (channel, path) transfer — the
     // chat bubble and its preview, or two channels holding the same file
@@ -590,7 +596,11 @@ class TsClient {
             "command_error" -> {
                 val message = event.data["message"] as? String ?: return
                 val code = (event.data["error_id"] as? Number)?.toInt()
-                Log.w(TAG, "Command error $code: $message")
+                // Names the command the server answered, for one that was
+                // sent with a return code; a chat message or a channel move
+                // carries none
+                val returnCode = (event.data["return_code"] as? Number)?.toInt()
+                Log.w(TAG, "Command error $code (return code $returnCode): $message")
                 if (code == SERVER_FLOODING) {
                     // The server refused a burst and ignores us for a while.
                     // Whatever of ours it turned away goes out again after that
@@ -601,7 +611,7 @@ class TsClient {
                     Log.i(TAG, "Channel $channelId wants its password")
                     _channelPasswordRequired.tryEmit(channelId)
                 }
-                _commandErrors.tryEmit(CommandError(code, message))
+                _commandErrors.tryEmit(CommandError(code, message, returnCode))
             }
             "channel_permissions_updated" -> {
                 val channelId = (event.data["channel_id"] as? Number)?.toLong() ?: return

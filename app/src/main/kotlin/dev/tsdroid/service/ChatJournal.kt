@@ -426,3 +426,14 @@ class ChatJournal(
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
     }
 }
+
+/**
+ * Whether a refusal from the server may be the refusal of a chat message of
+ * ours — the case [ChatJournal.rollbackUnconfirmedOwn] is for.
+ *
+ * Chat messages are sent without a return code, and so are channel moves.
+ * The commands that carry one are a change about ourselves, a file listing
+ * and a permission query, so a refusal that names a return code is never
+ * about a chat message and must not take a bubble of ours away.
+ */
+internal fun refusalMayBeChat(returnCode: Int?): Boolean = returnCode == null
