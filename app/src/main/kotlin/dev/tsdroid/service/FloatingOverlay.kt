@@ -977,6 +977,9 @@ class FloatingOverlay<H>(
     ) {
         val configuration = LocalConfiguration.current
         val panelMaxHeight = minOf(PANEL_MAX_HEIGHT, configuration.screenHeightDp.dp - 24.dp)
+        // Derived from the collected roster: the channel view recomposes on a
+        // move because this parameter changes, not because it reads a flow value
+        val currentChannelId = myId?.let { id -> users.firstOrNull { it.id == id }?.channelId }
         Surface(
             modifier = Modifier
                 .width(PANEL_WIDTH)
@@ -1004,7 +1007,7 @@ class FloatingOverlay<H>(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (panelView) {
                         OverlayView.MEMBERS -> MembersView(myId, users)
-                        OverlayView.CHANNELS -> ChannelsView(channels)
+                        OverlayView.CHANNELS -> ChannelsView(channels, currentChannelId)
                         OverlayView.CHAT -> ChatView(users)
                     }
                 }
@@ -1179,7 +1182,7 @@ class FloatingOverlay<H>(
     }
 
     @Composable
-    private fun ChannelsView(channels: List<Channel>) {
+    private fun ChannelsView(channels: List<Channel>, currentChannelId: Long?) {
         val rows = remember(channels, collapsedChannels) { channelRows(channels, collapsedChannels) }
         if (rows.isEmpty()) {
             EmptyHint(stringResource(R.string.overlay_channels_empty))
@@ -1209,7 +1212,7 @@ class FloatingOverlay<H>(
                         indentPerLevel = 10.dp,
                         modifier = Modifier
                             .padding(vertical = 3.dp, horizontal = 10.dp)
-                            .then(if (row.channel.id == myChannelId()) Modifier.background(Color(0x26FFFFFF), RoundedCornerShape(6.dp)) else Modifier),
+                            .then(if (row.channel.id == currentChannelId) Modifier.background(Color(0x26FFFFFF), RoundedCornerShape(6.dp)) else Modifier),
                     )
                     if (passwordChannelId == row.channel.id) {
                         InlinePasswordField(
