@@ -122,6 +122,11 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     lateinit var chat: ChatJournal
         private set
 
+    /** Everything the server has to be told again whenever the connection is new. */
+    private val session = SessionRegistry { component, error ->
+        Log.w(TAG, "A part of the session failed to replay its state ($component)", error)
+    }
+
     /**
      * True once this session is over for good: a manual disconnect, a drop
      * with reconnecting switched off, or retries exhausted. The UI leaves the
@@ -292,6 +297,18 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         // A refused command takes our last unconfirmed message back, whether
         // or not a screen is there to show it
         tsClient.commandErrors.onEach { chat.rollbackUnconfirmedOwn() }.launchIn(serviceScope)
+
+        // What the server is told about a session, in the order it is told:
+        // our mute first, then the whisper route
+        session.register(SessionComponent { if (audioBridge.isMuted.value) tsClient.setInputMuted(true) })
+        session.register(SessionComponent { WhisperManager.init(tsClient) })
+
+        // After a short drop the native layer reconnects on its own. That new
+        // connection has none of the session's whisper route, so the state
+        // replay runs for it exactly as it does after a reconnect of ours
+        tsClient.events.onEach { event ->
+            if (event.type == "reconnected") session.replay()
+        }.launchIn(serviceScope)
 
         // Whisper toast: one per burst, for whoever just started one. The
         // overlay follows the same set for its own display.
@@ -635,14 +652,11 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             chat.open(address)
             acquireVoiceLocks()
             audioBridge.startCapture(serviceScope)
-            // Sync initial mute state with server
-            if (audioBridge.isMuted.value) {
-                tsClient.setInputMuted(true)
-            }
             // Start event loop
             tsClient.startEventLoop()
-            // Initialize whisper manager
-            WhisperManager.init(tsClient)
+            // The server knows nothing about this session yet: every part of
+            // it brings its own state up to date, from one place
+            session.replay()
             null
         } catch (e: Throwable) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -662,6 +676,18 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
      */
     fun ensureCaptureRunning() {
         if (!audioBridge.isCapturing.value) audioBridge.startCapture(serviceScope)
+    }
+
+    /**
+     * Adds a part of the session whose state the server has to be told again
+     * whenever the connection is new. The replay follows registration order.
+     */
+    fun registerSessionComponent(component: SessionComponent) {
+        session.register(component)
+    }
+
+    fun unregisterSessionComponent(component: SessionComponent) {
+        session.unregister(component)
     }
 
     /**
