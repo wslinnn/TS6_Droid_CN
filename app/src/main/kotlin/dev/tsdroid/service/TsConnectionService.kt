@@ -322,8 +322,10 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         tsClient.commandErrors.onEach { chat.rollbackUnconfirmedOwn() }.launchIn(serviceScope)
 
         // What the server is told about a session, in the order it is told:
-        // our mute first, then the whisper route
-        session.register(SessionComponent { if (audioBridge.isMuted.value) tsClient.setInputMuted(true) })
+        // our mute first, then the whisper route. The mute goes out as it is,
+        // muted or not: every new native client starts out telling the server
+        // that we are muted, and nothing but this corrects that when we are not
+        session.register(SessionComponent { tsClient.setInputMuted(audioBridge.isMuted.value) })
         session.register(SessionComponent { WhisperManager.init(tsClient) })
 
         // After a short drop the native layer reconnects on its own. That new
