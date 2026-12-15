@@ -22,6 +22,11 @@ import dev.tsdroid.ui.screen.AppNavigation
 import dev.tsdroid.ui.screen.SplashScreen
 import dev.tsdroid.ui.component.AnimeWallpaperState
 import dev.tsdroid.ui.component.CrashReportOverlay
+import dev.tsdroid.ui.component.GlassOverlayHost
+import dev.tsdroid.ui.component.LocalGlassOverlayHost
+import dev.tsdroid.ui.component.rememberGlassOverlayHostState
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -69,14 +74,27 @@ class MainActivity : ComponentActivity() {
 
             TsDroidTheme(seedColor = if (showSplash) null else seedColor) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        if (showSplash) {
-                            SplashScreen(onReady = { showSplash = false })
-                        } else {
-                            AppNavigation()
+                    val overlayHost = rememberGlassOverlayHostState()
+                    val hazeState = remember { HazeState() }
+                    CompositionLocalProvider(LocalGlassOverlayHost provides overlayHost) {
+                        // The screen content is the blur source the dialogs and
+                        // sheets draw their frosted panels over
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .hazeSource(hazeState),
+                        ) {
+                            if (showSplash) {
+                                SplashScreen(onReady = { showSplash = false })
+                            } else {
+                                AppNavigation()
+                            }
                         }
+                        // The window's overlay slot: dialogs and sheets declared
+                        // anywhere in the tree draw here, above the content
+                        GlassOverlayHost(overlayHost, hazeState)
+                        CrashReportOverlay()
                     }
-                    CrashReportOverlay()
                 }
             }
         }

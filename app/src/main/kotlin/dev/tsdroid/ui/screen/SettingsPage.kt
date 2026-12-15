@@ -50,6 +50,7 @@ import dev.tsdroid.bridge.NoiseSuppression
 import dev.tsdroid.bridge.VadGate
 import dev.tsdroid.data.SettingsStore
 import dev.tsdroid.han.R
+import dev.tsdroid.ui.component.GlassDialog
 import dev.tsdroid.ui.component.SettingsCacheSizeHelper
 import dev.tsdroid.ui.component.WallpaperCacheManager
 import dev.tsdroid.ui.theme.ACCENT_PRESETS
@@ -84,11 +85,20 @@ fun SettingsPage(
 
     pendingLanguageTag?.let { languageTag ->
         val label = languageOptions.firstOrNull { it.first == languageTag }?.second ?: languageTag
-        AlertDialog(
+        GlassDialog(
             onDismissRequest = { pendingLanguageTag = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text(stringResource(R.string.language_change_title)) },
-            text = { Text(stringResource(R.string.language_change_message, label)) },
+            title = stringResource(R.string.language_change_title),
+            body = {
+                Text(
+                    text = stringResource(R.string.language_change_message, label),
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLanguageTag = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
@@ -98,11 +108,6 @@ fun SettingsPage(
                     pendingLanguageTag = null
                 }) {
                     Text(stringResource(R.string.restart))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingLanguageTag = null }) {
-                    Text(stringResource(R.string.cancel))
                 }
             },
         )
