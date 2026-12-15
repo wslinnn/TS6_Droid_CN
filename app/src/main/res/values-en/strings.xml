@@ -117,6 +117,27 @@
     <string name="identity_warning">Your identity is your account credential: importing switches your server identity, and the exported file should be kept safe.</string>
     <string name="section_chat">Chat</string>
     <string name="section_more">More</string>
+
+    <!-- Settings: appearance, auto-restore, noise suppression -->
+    <string name="theme_mode">Theme mode</string>
+    <string name="theme_mode_system">System</string>
+    <string name="theme_mode_light">Light</string>
+    <string name="theme_mode_dark">Dark</string>
+    <string name="accent_color">Accent color</string>
+    <string name="accent_from_wallpaper">From wallpaper</string>
+    <string name="corner_radius">Corner radius</string>
+    <string name="corner_radius_value">%1$d dp</string>
+    <string name="reduced_motion">Reduce motion</string>
+    <string name="keep_alive">Auto-restore after the system reclaims the app</string>
+    <string name="exact_alarm_permission">Exact alarm permission</string>
+    <string name="exact_alarm_allowed">Allowed</string>
+    <string name="exact_alarm_denied">Not allowed</string>
+    <string name="exact_alarm_hint">Without it the system batches wake-ups, so recovery after a kill may be several minutes late</string>
+    <string name="noise_suppression">Noise suppression</string>
+    <string name="noise_suppression_low">Low</string>
+    <string name="noise_suppression_moderate">Medium</string>
+    <string name="noise_suppression_high">High</string>
+    <string name="noise_suppression_very_high">Very high</string>
     <string name="update_check">Check for updates</string>
     <string name="update_found">New version available</string>
     <string name="update_already_latest">Already up to date</string>

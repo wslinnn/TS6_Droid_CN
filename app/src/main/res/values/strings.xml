@@ -118,6 +118,27 @@
     <string name="identity_warning">L\'identité est votre identifiant de compte : l\'importer change votre identité sur les serveurs, et le fichier exporté doit être conservé en sécurité.</string>
     <string name="section_chat">Chat</string>
     <string name="section_more">Plus</string>
+
+    <!-- Réglages : apparence, reprise automatique, réduction du bruit -->
+    <string name="theme_mode">Mode de thème</string>
+    <string name="theme_mode_system">Système</string>
+    <string name="theme_mode_light">Clair</string>
+    <string name="theme_mode_dark">Sombre</string>
+    <string name="accent_color">Couleur d\'accent</string>
+    <string name="accent_from_wallpaper">Selon le fond d\'écran</string>
+    <string name="corner_radius">Arrondi des angles</string>
+    <string name="corner_radius_value">%1$d dp</string>
+    <string name="reduced_motion">Réduire les animations</string>
+    <string name="keep_alive">Reprise auto après récupération système</string>
+    <string name="exact_alarm_permission">Autorisation d\'alarme exacte</string>
+    <string name="exact_alarm_allowed">Autorisée</string>
+    <string name="exact_alarm_denied">Non autorisée</string>
+    <string name="exact_alarm_hint">Sans elle, le système regroupe les réveils : la reprise après arrêt du processus peut tarder plusieurs minutes</string>
+    <string name="noise_suppression">Réduction du bruit</string>
+    <string name="noise_suppression_low">Faible</string>
+    <string name="noise_suppression_moderate">Moyenne</string>
+    <string name="noise_suppression_high">Élevée</string>
+    <string name="noise_suppression_very_high">Très élevée</string>
     <string name="update_check">Vérifier les mises à jour</string>
     <string name="update_found">Nouvelle version disponible</string>
     <string name="update_already_latest">Déjà à jour</string>

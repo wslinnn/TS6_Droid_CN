@@ -1,16 +1,19 @@
 package dev.tsdroid.ui.screen
 
 import android.app.Activity
+import android.app.AlarmManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -21,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -42,11 +46,14 @@ import com.mikepenz.markdown.m3.Markdown
 import coil.compose.AsyncImage
 import dev.tsdroid.bridge.IdentityFileStore
 import dev.tsdroid.bridge.MicMode
+import dev.tsdroid.bridge.NoiseSuppression
 import dev.tsdroid.bridge.VadGate
 import dev.tsdroid.data.SettingsStore
 import dev.tsdroid.han.R
 import dev.tsdroid.ui.component.SettingsCacheSizeHelper
 import dev.tsdroid.ui.component.WallpaperCacheManager
+import dev.tsdroid.ui.theme.ACCENT_PRESETS
+import dev.tsdroid.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -327,6 +334,10 @@ fun AppearanceSection() {
     // doesn't flash off→on on first composition
     val enableFloatingWindow by settingsStore.enableFloatingWindow.collectAsStateWithLifecycle(initialValue = true)
     val animeBackground by settingsStore.animeBackground.collectAsStateWithLifecycle(initialValue = false)
+    val themeMode by settingsStore.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+    val accentColor by settingsStore.accentColor.collectAsStateWithLifecycle(initialValue = SettingsStore.ACCENT_FROM_WALLPAPER)
+    val cornerRadiusDp by settingsStore.cornerRadiusDp.collectAsStateWithLifecycle(initialValue = SettingsStore.DEFAULT_CORNER_RADIUS_DP)
+    val reducedMotion by settingsStore.reducedMotion.collectAsStateWithLifecycle(initialValue = false)
 
     // 悬浮窗开关的权限引导（决议①）：开启且无权限时先引导授权，授权成功才真正持久化为开
     var showOverlayPermissionDialog by remember { mutableStateOf(false) }
@@ -390,6 +401,105 @@ fun AppearanceSection() {
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
             SettingsSectionTitle(stringResource(R.string.section_appearance))
 
+            // 主题模式：跟随系统 / 始终浅色 / 始终深色
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text(text = stringResource(R.string.theme_mode), style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = themeMode == mode,
+                            onClick = { scope.launch { settingsStore.setThemeMode(mode) } },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        when (mode) {
+                                            ThemeMode.SYSTEM -> R.string.theme_mode_system
+                                            ThemeMode.LIGHT -> R.string.theme_mode_light
+                                            ThemeMode.DARK -> R.string.theme_mode_dark
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 强调色：默认跟随壁纸取色，选了预设色才以所选为准
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text(text = stringResource(R.string.accent_color), style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilterChip(
+                        selected = accentColor == SettingsStore.ACCENT_FROM_WALLPAPER,
+                        onClick = { scope.launch { settingsStore.setAccentColor(SettingsStore.ACCENT_FROM_WALLPAPER) } },
+                        label = { Text(stringResource(R.string.accent_from_wallpaper)) },
+                    )
+                    ACCENT_PRESETS.forEach { argb ->
+                        val selected = accentColor == argb
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(
+                                    width = if (selected) 3.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = CircleShape,
+                                )
+                                .clickable { scope.launch { settingsStore.setAccentColor(argb) } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 圆角：一个中圆角，其余形状尺寸按 Material 默认比例随它缩放
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                var radiusValue by remember(cornerRadiusDp) { mutableIntStateOf(cornerRadiusDp) }
+                Text(
+                    text = "${stringResource(R.string.corner_radius)} : ${stringResource(R.string.corner_radius_value, radiusValue)}",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Spacer(Modifier.height(4.dp))
+                Slider(
+                    value = radiusValue.toFloat(),
+                    onValueChange = { radiusValue = it.roundToInt() },
+                    onValueChangeFinished = { scope.launch { settingsStore.setCornerRadiusDp(radiusValue) } },
+                    valueRange = SettingsStore.MIN_CORNER_RADIUS_DP.toFloat()..SettingsStore.MAX_CORNER_RADIUS_DP.toFloat(),
+                    steps = SettingsStore.MAX_CORNER_RADIUS_DP - SettingsStore.MIN_CORNER_RADIUS_DP - 1,
+                )
+            }
+
+            // 减少动效：只关装饰性动画，导航与状态变化保留
+            SettingsSwitchRow(
+                label = stringResource(R.string.reduced_motion),
+                checked = reducedMotion,
+                onCheckedChange = { scope.launch { settingsStore.setReducedMotion(it) } },
+            )
+
             // 悬浮窗
             SettingsSwitchRow(
                 label = stringResource(R.string.enable_floating_window),
@@ -432,6 +542,7 @@ fun AudioSection() {
     val vadThreshold by settingsStore.vadThresholdDb.collectAsStateWithLifecycle(initialValue = VadGate.DEFAULT_THRESHOLD_DB)
     val audioGain by settingsStore.audioGain.collectAsStateWithLifecycle(initialValue = 1.0f)
     val micGain by settingsStore.micGain.collectAsStateWithLifecycle(initialValue = 1.0f)
+    val noiseSuppression by settingsStore.noiseSuppression.collectAsStateWithLifecycle(initialValue = NoiseSuppression.DEFAULT)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -527,6 +638,40 @@ fun AudioSection() {
                     )
                 }
             }
+
+            // 降噪档位：回声消除引擎的噪声抑制强度，运行中的采集会话会重建引擎
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text(
+                    text = stringResource(R.string.noise_suppression),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NoiseSuppression.entries.forEach { level ->
+                        FilterChip(
+                            selected = noiseSuppression == level,
+                            onClick = { scope.launch { settingsStore.setNoiseSuppression(level) } },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        when (level) {
+                                            NoiseSuppression.LOW -> R.string.noise_suppression_low
+                                            NoiseSuppression.MODERATE -> R.string.noise_suppression_moderate
+                                            NoiseSuppression.HIGH -> R.string.noise_suppression_high
+                                            NoiseSuppression.VERY_HIGH -> R.string.noise_suppression_very_high
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -541,6 +686,7 @@ fun ChatSection(
     val settingsStore = remember { SettingsStore(context) }
     val showLinkThumbnails by settingsStore.showLinkThumbnails.collectAsStateWithLifecycle(initialValue = false)
     val autoLoadImages by settingsStore.autoLoadImages.collectAsStateWithLifecycle(initialValue = false)
+    val keepAlive by settingsStore.keepAlive.collectAsStateWithLifecycle(initialValue = true)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -555,6 +701,15 @@ fun ChatSection(
                 checked = autoReconnect,
                 onCheckedChange = onAutoReconnectChange,
             )
+            // 被系统回收后自动恢复：默认开启，关闭即清掉本地会话快照
+            SettingsSwitchRow(
+                label = stringResource(R.string.keep_alive),
+                checked = keepAlive,
+                onCheckedChange = { scope.launch { settingsStore.setKeepAlive(it) } },
+            )
+            if (keepAlive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ExactAlarmRow(context)
+            }
             SettingsSwitchRow(
                 label = stringResource(R.string.show_link_thumbnails),
                 checked = showLinkThumbnails,
@@ -619,6 +774,61 @@ private fun SettingsClickableRow(
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         trailing()
+    }
+}
+
+/**
+ * 「精确闹钟」权限的入口与状态（Android 12+）。精确闹钟能把进程被杀后的
+ * 恢复立即叫醒；未授权时只能靠系统批量唤醒，恢复会延迟数分钟。
+ */
+@Composable
+private fun ExactAlarmRow(context: Context) {
+    var allowed by remember { mutableStateOf(canScheduleExactAlarms(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        allowed = canScheduleExactAlarms(context)
+    }
+    SettingsClickableRow(
+        label = stringResource(R.string.exact_alarm_permission),
+        onClick = {
+            try {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.parse("package:${context.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (_: Exception) {
+                // Some builds have no such page: the app's own details page is the fallback
+                openAppDetails(context)
+            }
+        },
+        trailing = {
+            Text(
+                text = stringResource(
+                    if (allowed) R.string.exact_alarm_allowed else R.string.exact_alarm_denied,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (allowed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+            )
+        },
+    )
+    if (!allowed) {
+        Text(
+            text = stringResource(R.string.exact_alarm_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
+}
+
+private fun canScheduleExactAlarms(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val manager = context.getSystemService(AlarmManager::class.java) ?: return false
+    return try {
+        manager.canScheduleExactAlarms()
+    } catch (_: Exception) {
+        false
     }
 }
 

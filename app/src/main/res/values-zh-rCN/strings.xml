@@ -117,6 +117,27 @@
     <string name="identity_warning">身份等同账号凭据：导入会切换服务器身份，导出的文件请妥善保管。</string>
     <string name="section_chat">聊天</string>
     <string name="section_more">更多</string>
+
+    <!-- 设置：外观、后台恢复、降噪 -->
+    <string name="theme_mode">主题模式</string>
+    <string name="theme_mode_system">跟随系统</string>
+    <string name="theme_mode_light">浅色</string>
+    <string name="theme_mode_dark">深色</string>
+    <string name="accent_color">强调色</string>
+    <string name="accent_from_wallpaper">跟随壁纸</string>
+    <string name="corner_radius">圆角</string>
+    <string name="corner_radius_value">%1$d dp</string>
+    <string name="reduced_motion">减少动效</string>
+    <string name="keep_alive">被系统回收后自动恢复</string>
+    <string name="exact_alarm_permission">精确闹钟权限</string>
+    <string name="exact_alarm_allowed">已允许</string>
+    <string name="exact_alarm_denied">未允许</string>
+    <string name="exact_alarm_hint">未允许时只能靠系统批量唤醒，进程被杀后的恢复可能延迟数分钟</string>
+    <string name="noise_suppression">降噪档位</string>
+    <string name="noise_suppression_low">低</string>
+    <string name="noise_suppression_moderate">中</string>
+    <string name="noise_suppression_high">高</string>
+    <string name="noise_suppression_very_high">很高</string>
     <string name="update_check">点击检查更新</string>
     <string name="update_found">发现新版本</string>
     <string name="update_already_latest">已是最新版本</string>
