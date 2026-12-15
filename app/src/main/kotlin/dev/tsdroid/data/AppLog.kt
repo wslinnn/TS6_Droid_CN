@@ -4,10 +4,15 @@ import android.os.Process
 import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Log feed for the in-app log viewer (设置 → 更多 → 日志).
@@ -39,6 +44,9 @@ object AppLog {
     /** How many raw logcat lines to pull before filtering to our own PID. */
     private const val LOGCAT_TAIL = 4000
 
+    /** Upper bound on one logcat run, for reading and for the process to end. */
+    private const val LOGCAT_TIMEOUT_MS = 5_000L
+
     /** Snapshot-able line list — Compose observable for the viewer. */
     val lines = mutableStateListOf<String>()
 
@@ -65,6 +73,8 @@ object AppLog {
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
 
     fun clear() {
+        // A refresh under way reads what was there before the clear; it must not put it back
+        generation.incrementAndGet()
         synchronized(ringLock) { ring.clear() }
         synchronized(lines) { lines.clear() }
         logcatReadFailed = false
@@ -106,15 +116,22 @@ object AppLog {
      * Re-reads this process's logcat tail and rebuilds the shown list from it
      * and the ring buffer. Safe to call from any dispatcher: the process
      * spawn happens on IO; the list itself is rebuilt on the main thread.
+     *
+     * A [clear] or a newer refresh while this one reads makes it drop its
+     * result: the log that was cleared must not come back with the next
+     * logcat tail, and only the newest read is shown.
      */
     suspend fun refresh() {
+        val startedAs = generation.incrementAndGet()
         val logcat = readOwnLogcat()
+        if (generation.get() != startedAs) return
         if (logcat == null) {
             logcatReadFailed = true
             return
         }
         logcatReadFailed = false
         withContext(Dispatchers.Main) {
+            if (generation.get() != startedAs) return@withContext
             val snapshot: List<RingLine>
             val capturedBefore: Long
             synchronized(ringLock) {
@@ -137,10 +154,12 @@ object AppLog {
         }
     }
 
+    /** Bumped by every [clear] and every [refresh]; a result that comes back after a bump belongs to a log that is gone. */
+    private val generation = AtomicInteger()
+
     private suspend fun readOwnLogcat(): List<LogcatEntry>? = withContext(Dispatchers.IO) {
-        try {
-            val pid = Process.myPid()
-            val process = ProcessBuilder(
+        val process = try {
+            ProcessBuilder(
                 "logcat",
                 "-d",
                 "-v",
@@ -148,13 +167,47 @@ object AppLog {
                 "-t",
                 LOGCAT_TAIL.toString(),
             ).redirectErrorStream(true).start()
+        } catch (t: Throwable) {
+            // A device without a logcat binary at all
+            Log.w(TAG, "Could not start logcat", t)
+            return@withContext null
+        }
+        // A run that never ends is cut off: destroying the process closes its output
+        val cutoff = coroutineScope { launch { delay(LOGCAT_TIMEOUT_MS); process.destroy() } }
+        try {
             val output = process.inputStream.bufferedReader().use { it.readLines() }
-            process.waitFor()
-            LogcatFeed.parse(output, pid)
+            val finished = process.waitFor(LOGCAT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val entries = LogcatFeed.parse(output, Process.myPid())
+            when {
+                !finished -> {
+                    process.destroy()
+                    Log.w(TAG, "logcat did not finish within ${LOGCAT_TIMEOUT_MS}ms")
+                    null
+                }
+                !logcatReadSucceeded(process.exitValue(), entries.size) -> {
+                    Log.w(TAG, "logcat ended with ${process.exitValue()} and nothing of this process: ${output.firstOrNull()}")
+                    null
+                }
+                else -> entries
+            }
         } catch (t: Throwable) {
             // A device that forbids reading logcat simply shows the ring alone
             Log.w(TAG, "Could not read this process's logcat", t)
             null
+        } finally {
+            cutoff.cancel()
         }
     }
 }
+
+/**
+ * Whether one `logcat -d` run may be shown as this process's log.
+ *
+ * A run that ended well is trusted even when it found nothing of ours — a
+ * process that has not logged yet, or one whose lines aged out of the tail.
+ * One that ended badly is trusted only if it did bring lines of this process
+ * anyway: some ROMs print a complaint and exit non-zero while reading fine.
+ * Anything else is a device that will not let its log be read, and the user
+ * gets to know rather than an empty page.
+ */
+internal fun logcatReadSucceeded(exitCode: Int, ownLines: Int): Boolean = exitCode == 0 || ownLines > 0
