@@ -127,6 +127,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * The three lists the floating panel can show.
@@ -470,8 +471,23 @@ class FloatingOverlay<H>(
                 val imm = host.getSystemService(InputMethodManager::class.java)
                 imm?.hideSoftInputFromWindow(view.windowToken, 0)
                 params?.let { layout ->
-                    lastSavedX = layout.x
-                    lastSavedY = layout.y
+                    // The panel is wider than the bubble it opened from: what
+                    // is remembered for next time is the bubble's corner, not
+                    // the panel's
+                    val (x, y) = if (isExpanded && view.width > 0) {
+                        val metrics = host.resources.displayMetrics
+                        bubblePositionFromPanel(
+                            panelX = layout.x,
+                            panelWidth = view.width,
+                            panelY = layout.y,
+                            bubbleWidth = (BUBBLE_TOUCH_SIZE.value * metrics.density).roundToInt(),
+                            screenWidth = metrics.widthPixels,
+                        )
+                    } else {
+                        layout.x to layout.y
+                    }
+                    lastSavedX = x
+                    lastSavedY = y
                 }
                 savePosition()
                 windowManager.removeViewImmediate(view)
@@ -1558,6 +1574,29 @@ class FloatingOverlay<H>(
 /** [FocusRequester.requestFocus] for a field that may not be composed: nothing happens then, instead of a crash. */
 private fun FocusRequester.requestFocusIfThere() {
     runCatching { requestFocus() }
+}
+
+/**
+ * Where the bubble is while the window shows the panel that opened from it.
+ *
+ * The panel grows out of the bubble keeping the bubble's docked edge, so the
+ * bubble sits at that same edge of the panel; opening the panel moves the
+ * window sideways only. Remembering the panel's own corner instead would put
+ * the next bubble a panel's width in from its edge — and on a wide screen
+ * another panel's width further in with every round of opening and hiding.
+ *
+ * @param panelY the window's vertical position, which is the bubble's own
+ */
+internal fun bubblePositionFromPanel(
+    panelX: Int,
+    panelWidth: Int,
+    panelY: Int,
+    bubbleWidth: Int,
+    screenWidth: Int,
+): Pair<Int, Int> {
+    val dockedRight = panelX + panelWidth / 2 >= screenWidth / 2
+    val x = if (dockedRight) panelX + panelWidth - bubbleWidth else panelX
+    return x.coerceIn(0, (screenWidth - bubbleWidth).coerceAtLeast(0)) to panelY
 }
 
 /**

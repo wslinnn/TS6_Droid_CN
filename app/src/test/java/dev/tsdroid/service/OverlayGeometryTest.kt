@@ -80,4 +80,47 @@ class OverlayGeometryTest {
         assertEquals(0, x)
         assertEquals(700, y)
     }
+
+    // A 1080 wide screen, a 128 wide bubble docked 21px in from the edge, a 662 wide panel
+    private val screenWidth = 1080
+    private val bubbleWidth = 128
+    private val panelWidth = 662
+    private val margin = 21
+
+    @Test
+    fun `the bubble of a right-docked panel sits at the panel's right edge`() {
+        // The panel opened leftwards out of the bubble: its right edge is the bubble's
+        val panelX = screenWidth - margin - panelWidth
+
+        val (x, y) = bubblePositionFromPanel(panelX, panelWidth, panelY = 700, bubbleWidth, screenWidth)
+
+        assertEquals(screenWidth - margin - bubbleWidth, x)
+        assertEquals(700, y)
+    }
+
+    @Test
+    fun `the bubble of a left-docked panel sits at the panel's left edge`() {
+        val (x, _) = bubblePositionFromPanel(panelX = margin, panelWidth, panelY = 700, bubbleWidth, screenWidth)
+
+        assertEquals(margin, x)
+    }
+
+    @Test
+    fun `rounds of opening the panel and hiding do not walk the bubble in from the edge`() {
+        var bubbleX = screenWidth - margin - bubbleWidth
+        repeat(20) {
+            // Opening: the panel keeps the bubble's right edge. Hiding: back to the bubble
+            val panelX = bubbleX + bubbleWidth - panelWidth
+            bubbleX = bubblePositionFromPanel(panelX, panelWidth, panelY = 700, bubbleWidth, screenWidth).first
+        }
+
+        assertEquals(screenWidth - margin - bubbleWidth, bubbleX)
+    }
+
+    @Test
+    fun `a panel partly off screen gives a bubble inside it`() {
+        val (x, _) = bubblePositionFromPanel(panelX = 1000, panelWidth, panelY = 0, bubbleWidth, screenWidth)
+
+        assertEquals(screenWidth - bubbleWidth, x)
+    }
 }
