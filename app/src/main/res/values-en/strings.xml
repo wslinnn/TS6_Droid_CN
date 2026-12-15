@@ -268,6 +268,7 @@
     <string name="diag_log_title">Logs</string>
     <string name="diag_log_empty">No logs yet</string>
     <string name="diag_log_logcat_failed">Could not read the device log; showing the in-app record only</string>
+    <string name="diag_log_copy_failed">Could not copy the logs</string>
 
     <!-- Channel password -->
     <string name="channel_password_title">Password required for “%1$s”</string>

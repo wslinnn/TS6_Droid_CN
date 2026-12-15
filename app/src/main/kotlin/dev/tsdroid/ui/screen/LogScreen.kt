@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tsdroid.data.AppLog
 import dev.tsdroid.han.R
+import dev.tsdroid.ui.component.CrashReport
+import dev.tsdroid.ui.component.truncateForClipboard
 import dev.tsdroid.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.launch
 
@@ -87,8 +89,14 @@ fun LogScreen(
                         Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh))
                     }
                     IconButton(onClick = {
-                        clipboard.setText(AnnotatedString(AppLog.lines.joinToString("\n")))
-                        Toast.makeText(context, R.string.common_copied, Toast.LENGTH_SHORT).show()
+                        // 整份日志可能远超 Binder 事务能承载的大小：与崩溃报告同一上限
+                        val copied = CrashReport(truncateForClipboard(AppLog.lines.joinToString("\n")), shortened = false)
+                            .copyTo { clipboard.setText(AnnotatedString(it)) }
+                        Toast.makeText(
+                            context,
+                            if (copied) R.string.common_copied else R.string.diag_log_copy_failed,
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     }) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.common_copy))
                     }

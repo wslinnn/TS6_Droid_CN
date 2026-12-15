@@ -20,6 +20,12 @@ internal data class CrashReport(val text: String, val shortened: Boolean) {
 }
 
 /**
+ * 任意一段要进剪贴板的文本：超过上限时保留首尾、中间省略，不超长则原样返回。
+ * 与崩溃报告同一条上限、同一套截断，日志页的整份日志同样经 Binder 事务传输。
+ */
+internal fun truncateForClipboard(text: String): String = readCrashReport(text.reader()).text
+
+/**
  * 读取整份崩溃报告，超过上限时保留开头与结尾、中间以省略号相接。
  * 开头是异常头，结尾通常是最后一个 Caused by（根因所在），两处都要留。
  */

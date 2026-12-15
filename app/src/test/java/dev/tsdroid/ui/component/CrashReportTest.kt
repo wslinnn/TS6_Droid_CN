@@ -65,4 +65,27 @@ class CrashReportTest {
         assertFalse(report.copyTo { throw RuntimeException("TransactionTooLargeException") })
         assertTrue(report.copyTo { assertEquals("original", it) })
     }
+
+    @Test
+    fun `a text within the limit is copied as it is`() {
+        val lines = (1..500).joinToString("\n") { "12-15 10:00:00.000 I/Tag: line $it" }
+        assertTrue(lines.length < copyLimit)
+
+        assertEquals(lines, truncateForClipboard(lines))
+        assertEquals("", truncateForClipboard(""))
+    }
+
+    @Test
+    fun `a text over the limit keeps its first and its last lines`() {
+        val first = "I/App: first line"
+        val last = "E/App: last line"
+        val text = first + "\n" + "D/App: noise\n".repeat(20_000) + last
+
+        val copied = truncateForClipboard(text)
+
+        assertTrue(copied.length <= copyLimit)
+        assertTrue(copied.startsWith(first))
+        assertTrue(copied.endsWith(last))
+        assertTrue(copied.contains("[…]"))
+    }
 }
