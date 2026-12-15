@@ -33,7 +33,6 @@ import dev.tsdroid.data.ServerErrorText
 import dev.tsdroid.data.SettingsStore
 import dev.tsdroid.data.Ts3FileLink
 import dev.tsdroid.data.UserAudioStore
-import dev.tsdroid.service.ReconnectBackoff
 import dev.tsdroid.service.TsConnectionService
 import dev.tsdroid.service.WhisperManager
 import dev.tslib.Channel
@@ -103,10 +102,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     companion object {
         private const val TAG = "ServerViewModel"
         private const val PENDING_ECHO_WINDOW_MS = 5000L
-
-        /** How long the post-reconnect channel rejoin waits for the channel list. */
-        private const val REJOIN_CHANNEL_TIMEOUT_MS = 8_000L
-        private const val REJOIN_CHANNEL_POLL_MS = 400L
 
         /**
          * Upper bounds for the in-memory image caches. A decoded preview is
@@ -318,15 +313,11 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     private val _pokeEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
     val pokeEvents: SharedFlow<Pair<String, String>> = _pokeEvents.asSharedFlow()
 
-    // Set once the session is truly over (manual disconnect or auto-reconnect
-    // exhausted); the UI navigates away on it instead of on every disconnect
+    // The session is over (manual disconnect, a drop with reconnecting off,
+    // or retries exhausted); the UI navigates away on it instead of on every
+    // disconnect. Decided by the service, which owns the session
     private val _sessionClosed = MutableStateFlow(false)
     val sessionClosed: StateFlow<Boolean> = _sessionClosed.asStateFlow()
-
-    private var reconnectJob: Job? = null
-
-    val autoReconnect: StateFlow<Boolean> = bookmarkStore.autoReconnect
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // Unread message counters
     private val _unreadChannel = MutableStateFlow(0)
@@ -566,10 +557,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             viewModelScope.launch {
-                service.tsClient.state.collect { state ->
-                    _connectionState.value = state
-                    if (state == ConnectionState.DISCONNECTED) tryAutoReconnect(service)
-                }
+                service.tsClient.state.collect { state -> _connectionState.value = state }
+            }
+            // Retrying after a drop is the service's business, so it goes on
+            // whether or not a call screen is alive to watch it
+            viewModelScope.launch {
+                service.sessionClosed.collect { closed -> _sessionClosed.value = closed }
             }
             viewModelScope.launch {
                 service.qualityMonitor.snapshot.collect { _qualitySnapshot.value = it }
@@ -610,10 +603,8 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
                     if (stored.unreadPrivate.isNotEmpty()) _unreadPrivate.value = stored.unreadPrivate
                 }
             }
-            // Start audio capture if not already running
-            if (!service.audioBridge.isCapturing.value) {
-                service.audioBridge.startCapture(viewModelScope)
-            }
+            // Start audio capture if not already running; the session owns it
+            service.ensureCaptureRunning()
             // Apply persisted audio gain
             service.audioBridge.gainFactor = audioGain.value
             // Observe audio gain changes and apply live
@@ -1712,72 +1703,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Auto-reconnect after an unexpected disconnect with capped exponential
-     * backoff. While retrying, the session stays alive for the UI; only a
-     * manual disconnect or exhausted attempts close it. On success the
-     * pre-drop channel is rejoined (best effort — a password-protected
-     * channel surfaces the server's move error instead).
-     */
-    private fun tryAutoReconnect(service: TsConnectionService) {
-        if (reconnectJob?.isActive == true) return
-        if (service.isShuttingDown || !autoReconnect.value) {
-            _sessionClosed.value = true
-            return
-        }
-        // Connection-level state to replay on the new connection. Snapshot
-        // the channel now: once we are disconnected the user list is gone.
-        val myId = tsClient?.clientId
-        val prevChannelId = myId?.let { id -> tsClient?.users?.value?.find { it.id == id }?.channelId }
-        reconnectJob = viewModelScope.launch {
-            Log.i(TAG, "Connection lost; auto reconnect enabled")
-            var lastFailure: Throwable? = null
-            for (attempt in 1..ReconnectBackoff.MAX_ATTEMPTS) {
-                delay(ReconnectBackoff.delayBeforeAttempt(attempt))
-                if (service.isShuttingDown || _connectionState.value != ConnectionState.DISCONNECTED) return@launch
-                Log.i(TAG, "Auto reconnect attempt $attempt/${ReconnectBackoff.MAX_ATTEMPTS}")
-                lastFailure = service.reconnect()
-                if (lastFailure == null) {
-                    rejoinChannelAfterReconnect(prevChannelId)
-                    return@launch
-                }
-                Log.w(TAG, "Auto reconnect attempt $attempt failed", lastFailure)
-            }
-            Log.w(TAG, "Auto reconnect gave up; closing session")
-            _sessionClosed.value = true
-            service.disconnect()
-        }
-    }
-
-    /**
-     * Move back to the pre-drop channel once the new connection has synced
-     * its channel list. Bounded wait: the rejoin is a convenience, not a
-     * precondition — on timeout we stay in the default channel.
-     */
-    private fun rejoinChannelAfterReconnect(prevChannelId: Long?) {
-        val target = prevChannelId ?: return
-        viewModelScope.launch {
-            val deadline = System.currentTimeMillis() + REJOIN_CHANNEL_TIMEOUT_MS
-            while (System.currentTimeMillis() < deadline) {
-                val client = tsClient ?: return@launch
-                val channelsReady = client.channels.value.isNotEmpty()
-                val me = client.clientId?.let { id -> client.users.value.find { it.id == id } }
-                if (channelsReady && me != null) {
-                    if (me.channelId != target) {
-                        Log.i(TAG, "Rejoining pre-drop channel $target")
-                        client.moveToChannel(target, null)
-                    }
-                    return@launch
-                }
-                delay(REJOIN_CHANNEL_POLL_MS)
-            }
-            Log.w(TAG, "Channel list never synced within ${REJOIN_CHANNEL_TIMEOUT_MS}ms; staying in default channel")
-        }
-    }
-
     fun disconnect() {
-        reconnectJob?.cancel()
-        reconnectJob = null
         _sessionClosed.value = true
         saveNow()
         queriedPermChannels.clear()

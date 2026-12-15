@@ -30,17 +30,24 @@ import dev.tsdroid.bridge.AudioBridge
 import dev.tsdroid.bridge.AvatarCache
 import dev.tsdroid.bridge.QualityMonitor
 import dev.tsdroid.bridge.TsClient
+import dev.tsdroid.data.BookmarkStore
 import dev.tsdroid.data.SettingsStore
 import dev.tslib.Identity
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,6 +82,10 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         /** One "user is whispering" toast per burst of whisper talk. */
         private const val WHISPER_NOTIFY_DEBOUNCE_MS = 15_000L
 
+        /** How long the return to the pre-drop channel waits for the channel list. */
+        private const val REJOIN_CHANNEL_TIMEOUT_MS = 8_000L
+        private const val REJOIN_CHANNEL_POLL_MS = 400L
+
         var instance: TsConnectionService? = null
             private set
     }
@@ -105,6 +116,34 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
 
     /** The bubble over other apps. It follows the session from creation on, window or not. */
     private lateinit var floatingOverlay: FloatingOverlay<TsConnectionService>
+
+    /**
+     * True once this session is over for good: a manual disconnect, a drop
+     * with reconnecting switched off, or retries exhausted. The UI leaves the
+     * call screen on it rather than on every disconnect; a new connect
+     * starts clean.
+     */
+    private val _sessionClosed = MutableStateFlow(false)
+    val sessionClosed: StateFlow<Boolean> = _sessionClosed.asStateFlow()
+
+    /** Whether a dropped session is retried, mirrored from the bookmarks store. */
+    private lateinit var autoReconnect: StateFlow<Boolean>
+
+    /** The retry loop of the current drop, or a finished one. */
+    private var reconnectJob: Job? = null
+
+    /**
+     * True once this session has been connected. A connect that never comes
+     * up is not a drop: its failure is the connection screen's to report.
+     */
+    private var sessionWasUp = false
+
+    /**
+     * The channel we were last seen in on this session — where a reconnect
+     * returns to. Kept current while the session lives, because by the time a
+     * drop is handled the roster may already be gone.
+     */
+    private var lastChannelId: Long? = null
 
     // Debounce for "user is whispering" toasts (one per whisper burst)
     private var lastWhisperNotifyAt = 0L
@@ -164,6 +203,9 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         instance = this
         Log.d(TAG, "Foreground Service Created")
         savedStateRegistryController.performRestore(null)
+        // Read well before the first drop can happen: the store loads asynchronously
+        autoReconnect = BookmarkStore(applicationContext).autoReconnect
+            .stateIn(serviceScope, SharingStarted.Eagerly, false)
         audioBridge = AudioBridge(applicationContext, tsClient)
         audioBridge.initialize()
         // The echo canceller reads the level when a capture session creates
@@ -219,6 +261,13 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             }
         }
 
+        // Where we are, kept current while the session lives: by the time a
+        // drop is handled the roster may already be gone
+        tsClient.users.onEach { users ->
+            val myId = tsClient.clientId ?: return@onEach
+            users.find { it.id == myId }?.let { lastChannelId = it.channelId }
+        }.launchIn(serviceScope)
+
         tsClient.state.onEach { state ->
             if (state == dev.tslib.ConnectionState.CONNECTED) {
                 qualityMonitor.start(serviceScope)
@@ -226,6 +275,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
                 qualityMonitor.stop()
             }
             updateNotification()
+            if (state == dev.tslib.ConnectionState.DISCONNECTED) onConnectionDropped()
         }.launchIn(serviceScope)
     }
 
@@ -481,7 +531,8 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     }
 
     /**
-     * Connect with [identity].
+     * Connect with [identity]. Starts a new session: whatever was left of the
+     * previous one — a running retry loop, the closed flag — is dropped here.
      *
      * @param retainIdentity hand [identity] over to the service so reconnect()
      *   keeps presenting it for the rest of the session. Used by the
@@ -495,6 +546,24 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         password: String?,
         channel: String? = null,
         retainIdentity: Boolean = false,
+    ): Throwable? {
+        // The new session replaces whatever was left of the old one
+        reconnectJob?.cancel()
+        reconnectJob = null
+        _sessionClosed.value = false
+        sessionWasUp = false
+        lastChannelId = null
+        return openConnection(address, identity, nickname, password, channel, retainIdentity)
+    }
+
+    /** The connect itself, shared by a new session and by [reconnect]. */
+    private suspend fun openConnection(
+        address: String,
+        identity: Identity,
+        nickname: String,
+        password: String?,
+        channel: String?,
+        retainIdentity: Boolean,
     ): Throwable? {
         if (retainIdentity) {
             adoptSessionIdentity(identity)
@@ -512,6 +581,8 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         lastConnectChannel = channel
         return try {
             tsClient.connect(address, identity, nickname, password, channel)
+            // The session is up from here on: a later DISCONNECTED is a drop
+            sessionWasUp = true
             acquireVoiceLocks()
             audioBridge.startCapture(serviceScope)
             // Sync initial mute state with server
@@ -536,6 +607,14 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     }
 
     /**
+     * Starts microphone capture when it is not running. Capture belongs to
+     * the session, not to a screen: it has to outlive the call screen.
+     */
+    fun ensureCaptureRunning() {
+        if (!audioBridge.isCapturing.value) audioBridge.startCapture(serviceScope)
+    }
+
+    /**
      * Reconnect using the parameters of the last connect() call. Presents the
      * session identity when one was retained (clone-bypass), otherwise
      * reloads the persisted identity from disk. Returns null on success.
@@ -553,7 +632,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             return e
         }
         return try {
-            connect(
+            openConnection(
                 address,
                 identity,
                 nickname,
@@ -565,6 +644,87 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             // A retained identity outlives this call; a freshly loaded one
             // was only needed to build the native client
             if (retained == null) identity.close()
+        }
+    }
+
+    /**
+     * The connection reports that it is down. Only the first report of a
+     * drop counts: the retry loop's own failed attempts report the same
+     * state again.
+     */
+    private fun onConnectionDropped() {
+        if (reconnectJob?.isActive == true) return
+        when (dropAction(sessionWasUp, autoReconnect.value, isStopping)) {
+            DropAction.NOT_A_DROP -> Unit
+            DropAction.CLOSE -> _sessionClosed.value = true
+            DropAction.RETRY -> startReconnectLoop(lastChannelId)
+        }
+    }
+
+    /**
+     * Reconnects after an unexpected drop with capped exponential backoff.
+     * While retrying the session stays up — notification, voice locks and
+     * floating window included — and so does the call screen; only a manual
+     * disconnect or exhausted attempts close it. On success we return to the
+     * channel we were in before the drop (best effort — a password-protected
+     * channel surfaces the server's move error instead).
+     */
+    private fun startReconnectLoop(targetChannelId: Long?) {
+        reconnectJob = serviceScope.launch {
+            Log.i(TAG, "Connection lost; auto reconnect enabled")
+            val outcome = reconnectUntilUp(
+                // Somebody else may have brought the connection back in the
+                // meantime (a network switch, a manual connect), or the
+                // session may have been closed
+                canRetry = {
+                    !isStopping && tsClient.state.value == dev.tslib.ConnectionState.DISCONNECTED
+                },
+                reconnect = { reconnect() },
+                onAttempt = { attempt, failure ->
+                    if (failure == null) {
+                        Log.i(TAG, "Auto reconnect attempt $attempt/${ReconnectBackoff.MAX_ATTEMPTS} succeeded")
+                    } else {
+                        Log.w(TAG, "Auto reconnect attempt $attempt/${ReconnectBackoff.MAX_ATTEMPTS} failed", failure)
+                    }
+                },
+            )
+            when (outcome) {
+                ReconnectOutcome.RECONNECTED -> rejoinChannel(targetChannelId)
+                ReconnectOutcome.EXHAUSTED -> {
+                    Log.w(TAG, "Auto reconnect gave up; closing session")
+                    _sessionClosed.value = true
+                    disconnect()
+                }
+                // The connection is back, or the session is closing: nothing to do
+                ReconnectOutcome.ABANDONED -> Unit
+            }
+        }
+    }
+
+    /**
+     * Move back to the pre-drop channel once the new connection has synced
+     * its channel list. Bounded wait: the return is a convenience, not a
+     * precondition — on timeout we stay in the default channel.
+     */
+    private fun rejoinChannel(targetChannelId: Long?) {
+        if (targetChannelId == null) return
+        serviceScope.launch {
+            val deadline = System.currentTimeMillis() + REJOIN_CHANNEL_TIMEOUT_MS
+            while (true) {
+                val myChannelId = tsClient.users.value.find { it.id == tsClient.clientId }?.channelId
+                when (rejoinStep(targetChannelId, tsClient.channels.value.isNotEmpty(), myChannelId)) {
+                    RejoinStep.MOVE -> {
+                        Log.i(TAG, "Rejoining pre-drop channel $targetChannelId")
+                        tsClient.moveToChannel(targetChannelId, null)
+                        return@launch
+                    }
+                    RejoinStep.DONE -> return@launch
+                    RejoinStep.WAIT -> Unit
+                }
+                if (System.currentTimeMillis() >= deadline) break
+                delay(REJOIN_CHANNEL_POLL_MS)
+            }
+            Log.w(TAG, "Channel list never synced within ${REJOIN_CHANNEL_TIMEOUT_MS}ms; staying in default channel")
         }
     }
 
@@ -608,6 +768,10 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
 
     private fun prepareToStop() {
         isStopping = true
+        // No retry may outlive the session it belonged to
+        reconnectJob?.cancel()
+        reconnectJob = null
+        _sessionClosed.value = true
         if (instance == this) {
             instance = null
         }

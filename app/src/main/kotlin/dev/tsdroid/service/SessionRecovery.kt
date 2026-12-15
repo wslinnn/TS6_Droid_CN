@@ -1,0 +1,106 @@
+package dev.tsdroid.service
+
+import kotlinx.coroutines.delay
+
+/** What the service does when the connection reports that it is down. */
+internal enum class DropAction {
+    /** A connect that never came up: its failure is the caller's to report. */
+    NOT_A_DROP,
+
+    /** Retry on the [ReconnectBackoff] schedule. */
+    RETRY,
+
+    /** The session is over: reconnecting is switched off, or the service is stopping. */
+    CLOSE,
+}
+
+/**
+ * Decision for one DISCONNECTED report, made only when no retry loop is
+ * running — a running loop's own failed attempts report the same state.
+ *
+ * A session that never came up is not a drop: the connection screen reports
+ * that failure itself. Otherwise the setting decides. With reconnecting
+ * switched off a drop ends the session, exactly like a manual disconnect.
+ */
+internal fun dropAction(
+    sessionWasUp: Boolean,
+    reconnectEnabled: Boolean,
+    stopping: Boolean,
+): DropAction = when {
+    !sessionWasUp -> DropAction.NOT_A_DROP
+    stopping || !reconnectEnabled -> DropAction.CLOSE
+    else -> DropAction.RETRY
+}
+
+/** How the retry loop after a drop ended. */
+internal enum class ReconnectOutcome {
+    /** An attempt succeeded; the connection is back. */
+    RECONNECTED,
+
+    /**
+     * Nothing left to retry: the connection came back by other means (a
+     * network switch, a manual connect) or the session is being closed.
+     */
+    ABANDONED,
+
+    /** Every attempt failed. */
+    EXHAUSTED,
+}
+
+/**
+ * Runs the retry loop after a drop: pause, make sure the drop is still ours
+ * to fix, attempt — on the [ReconnectBackoff] schedule, until an attempt
+ * succeeds or the attempts run out.
+ *
+ * [pause] is the delay before the 1-based attempt. It is a parameter so tests
+ * do not sit out the real schedule.
+ *
+ * @param canRetry whether to make the next attempt at all; checked after the
+ *        pause, because that is when the connection may already be back
+ * @param reconnect one attempt; null when the connection is up again
+ */
+internal suspend fun reconnectUntilUp(
+    canRetry: () -> Boolean,
+    reconnect: suspend () -> Throwable?,
+    pause: suspend (Long) -> Unit = { delay(it) },
+    onAttempt: (attempt: Int, failure: Throwable?) -> Unit = { _, _ -> },
+): ReconnectOutcome {
+    for (attempt in 1..ReconnectBackoff.MAX_ATTEMPTS) {
+        pause(ReconnectBackoff.delayBeforeAttempt(attempt))
+        if (!canRetry()) return ReconnectOutcome.ABANDONED
+        val failure = reconnect()
+        onAttempt(attempt, failure)
+        if (failure == null) return ReconnectOutcome.RECONNECTED
+    }
+    return ReconnectOutcome.EXHAUSTED
+}
+
+/** What the return to the pre-drop channel does on one look at the new connection. */
+internal enum class RejoinStep {
+    /** The new connection has not synced its channel list or our own row yet. */
+    WAIT,
+
+    /** We landed somewhere else than before the drop: move back. */
+    MOVE,
+
+    /** We are already there, or there is nowhere to return to. */
+    DONE,
+}
+
+/**
+ * One look at the new connection: move back to [target] once the channel
+ * list and our own row exist, unless we are in [target] already.
+ *
+ * @param myChannelId the channel our own row is listed in, or null when the
+ *        roster does not list us yet
+ */
+internal fun rejoinStep(
+    target: Long?,
+    channelsReady: Boolean,
+    myChannelId: Long?,
+): RejoinStep = when {
+    target == null -> RejoinStep.DONE
+    !channelsReady || myChannelId == null -> RejoinStep.WAIT
+    myChannelId == target -> RejoinStep.DONE
+    else -> RejoinStep.MOVE
+}
