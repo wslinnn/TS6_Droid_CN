@@ -764,7 +764,13 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         if (reconnectJob?.isActive == true) return
         when (dropAction(sessionWasUp, autoReconnect.value, isStopping)) {
             DropAction.NOT_A_DROP -> Unit
-            DropAction.CLOSE -> _sessionClosed.value = true
+            DropAction.CLOSE -> {
+                _sessionClosed.value = true
+                // The session is over and the connection is down: ending it
+                // is what gives up the microphone, the locks, the notification
+                // and the window, exactly as a manual disconnect does
+                disconnect()
+            }
             DropAction.RETRY -> startReconnectLoop(lastChannelId)
         }
         // The window follows the connection state; whether the session goes
