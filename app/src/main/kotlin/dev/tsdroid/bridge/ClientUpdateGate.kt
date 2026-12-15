@@ -73,13 +73,18 @@ internal class ClientUpdateGate(
     }
 
     /**
-     * The server's view of us is unknown (a new connection). Nothing is sent;
+     * The session is over: the server's view of us is unknown and nothing is
+     * owed to it any more. The next session brings its own state up to date;
      * the next change goes out even when it repeats the last one.
      */
     fun forgetServerView() {
         lastSentAtMs = null
         floodedUntilMs = null
-        for (slot in slots.values) slot.sent = null
+        for (slot in slots.values) {
+            slot.sent = null
+            slot.pending = null
+            slot.desired = null
+        }
     }
 
     /**
@@ -95,11 +100,18 @@ internal class ClientUpdateGate(
         }
     }
 
-    /** The next moment something can leave, or null when nothing is waiting. */
+    /**
+     * The next moment something can leave, or null when nothing is waiting.
+     *
+     * Zero when something is waiting and nothing holds it — no interval to sit
+     * out, no flood lockout: it can leave right away. That is the state after
+     * [syncedWithServer], and it must not read as "nothing to do", or a
+     * change that was held back before a short drop never goes out.
+     */
     fun nextDueAtMs(): Long? {
         val waiting = slots.values.any { it.pending != null || (it.sent == null && it.desired != null) }
         if (!waiting) return null
-        return listOfNotNull(lastSentAtMs?.plus(minIntervalMs), floodedUntilMs).maxOrNull()
+        return listOfNotNull(lastSentAtMs?.plus(minIntervalMs), floodedUntilMs).maxOrNull() ?: 0L
     }
 
     /** One waiting change whose slot is free now, in field order; null when there is none. */

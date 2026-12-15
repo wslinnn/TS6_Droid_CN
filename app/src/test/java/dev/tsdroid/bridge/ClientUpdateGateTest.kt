@@ -109,6 +109,43 @@ class ClientUpdateGateTest {
     }
 
     @Test
+    fun `after a native restore a change that never left goes out at once`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        // Held back by the interval; the connection dropped before it could leave
+        gate.request(AWAY, "true", t0 + 100L)
+
+        gate.syncedWithServer()
+
+        // No interval and no lockout to wait for any more: due now, not "nothing waiting"
+        assertEquals(0L, gate.nextDueAtMs())
+        assertEquals(AWAY to "true", gate.takeDue(t0 + 200L))
+        assertNull(gate.nextDueAtMs())
+    }
+
+    @Test
+    fun `the old session's waiting change is not owed to the next one`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.request(AWAY, "true", t0 + 100L)
+
+        gate.forgetServerView()
+
+        assertNull(gate.nextDueAtMs())
+        assertNull(gate.takeDue(t0 + 60_000L))
+        // The next session asks for its state afresh, and that goes out at once
+        assertEquals(SEND_NOW, gate.request(AWAY, "true", t0 + 60_000L))
+    }
+
+    @Test
+    fun `a flood lockout of the old session does not reach the next one`() {
+        gate.request(INPUT_MUTED, "false", t0)
+        gate.flooded(t0 + 100L)
+
+        gate.forgetServerView()
+
+        assertEquals(SEND_NOW, gate.request(INPUT_MUTED, "true", t0 + 200L))
+    }
+
+    @Test
     fun `nothing is due when nothing was ever asked`() {
         assertNull(gate.nextDueAtMs())
         assertNull(gate.takeDue(t0))
