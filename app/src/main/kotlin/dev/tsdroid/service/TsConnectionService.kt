@@ -381,6 +381,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             avatarCache = AvatarCache(applicationContext.cacheDir),
             chat = chat,
             overlayEnabled = SettingsStore(applicationContext).enableFloatingWindow,
+            language = SettingsStore(applicationContext).language,
             // Live: connected, or on its way back (a drop's retry loop, or a restore)
             isSessionLive = {
                 !isStopping && (

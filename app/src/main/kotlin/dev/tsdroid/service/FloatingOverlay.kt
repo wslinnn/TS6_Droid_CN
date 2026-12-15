@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
+import android.os.LocaleList
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
@@ -123,6 +124,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 
 /**
  * The three lists the floating panel can show.
@@ -152,6 +154,7 @@ class FloatingOverlay<H>(
     private val avatarCache: AvatarCache,
     private val chat: ChatJournal,
     overlayEnabled: Flow<Boolean>,
+    language: Flow<String>,
     private val isSessionLive: () -> Boolean,
     private val onDisconnect: () -> Unit,
 ) where H : LifecycleService, H : ViewModelStoreOwner, H : SavedStateRegistryOwner {
@@ -205,10 +208,22 @@ class FloatingOverlay<H>(
     private var anchorDockedRight = false
     private var anchorPending = false
     private var keyboardVisible = false
+    private var languageTag = "zh"
 
     init {
         landscape = host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         loadSavedPosition()
+
+        // The window is its own surface: it follows the language picked in the
+        // app, not the system's (the service's own resources follow the system)
+        language.onEach { tag ->
+            if (tag == languageTag) return@onEach
+            languageTag = tag
+            if (overlayView != null) {
+                hide()
+                show()
+            }
+        }.launchIn(scope)
 
         // Active speaker comes from the talk-status StateFlows, not from the
         // event stream: those are latest-value state, so a dropped
@@ -349,6 +364,22 @@ class FloatingOverlay<H>(
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(host)
     }
 
+    /**
+     * A context with the app's chosen language applied.
+     *
+     * The service's own resources follow the system locale, while the app runs
+     * in the language picked in settings (the Activity applies it in
+     * attachBaseContext) — without this the floating window would be the one
+     * surface left in the wrong language.
+     */
+    private fun localizedContext(): Context {
+        val locale = Locale.forLanguageTag(languageTag)
+        val configuration = Configuration(host.resources.configuration)
+        configuration.setLocale(locale)
+        configuration.setLocales(LocaleList(locale))
+        return host.createConfigurationContext(configuration)
+    }
+
     private fun show() {
         if (overlayView != null) return
         if (!hasPermission()) {
@@ -372,7 +403,7 @@ class FloatingOverlay<H>(
             }
         }
 
-        val composeView = ComposeView(host).apply {
+        val composeView = ComposeView(localizedContext()).apply {
             setViewTreeLifecycleOwner(host)
             setViewTreeViewModelStoreOwner(host)
             setViewTreeSavedStateRegistryOwner(host)
