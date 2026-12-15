@@ -114,3 +114,31 @@ internal fun nextCaptureStatus(current: CaptureStatus, event: CaptureEvent): Cap
             }
     }
 }
+
+/** What one silence report from the system means for the running recorder. */
+internal data class SilenceChange(
+    /** The new state: true while the system is silencing our recording. */
+    val silenced: Boolean,
+    /** On release: the silence lasted long enough that the recorder should be replaced. */
+    val rebuild: Boolean,
+)
+
+/**
+ * The state change for one recording-configuration report, or null when
+ * nothing changed.
+ *
+ * A silence that lasted at least [minSilenceForRebuildMs] asks for a fresh
+ * recorder on release — some ROMs never revive a recorder that was silenced —
+ * while a brief report right at start (which several ROMs emit) is not worth
+ * a rebuild.
+ */
+internal fun silenceChange(
+    wasSilenced: Boolean,
+    isSilenced: Boolean,
+    silencedForMs: Long,
+    minSilenceForRebuildMs: Long,
+): SilenceChange? = when {
+    wasSilenced == isSilenced -> null
+    isSilenced -> SilenceChange(silenced = true, rebuild = false)
+    else -> SilenceChange(silenced = false, rebuild = silencedForMs >= minSilenceForRebuildMs)
+}

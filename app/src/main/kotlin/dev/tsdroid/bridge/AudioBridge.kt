@@ -397,25 +397,35 @@ class AudioBridge(
      * every other app that records. A silence shorter than
      * [MIN_SILENCE_FOR_REBUILD_MS] is not worth a rebuild — some ROMs report
      * the recorder as silenced for an instant while it starts.
+     *
+     * Deliberately not named like the callback method it serves: an anonymous
+     * callback object whose override has the same name resolved that name to
+     * its own override and recursed into itself (StackOverflowError on the
+     * main thread at the first capture).
      */
-    private fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+    private fun handleRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
         val sessionId = try {
             synchronized(captureSwapLock) { audioRecord?.audioSessionId }
         } catch (_: IllegalStateException) {
             null
         } ?: return
         val own = configs.firstOrNull { it.clientAudioSessionId == sessionId } ?: return
-        val silenced = own.isClientSilenced
-        if (silenced == silencedBySystem) return
-        silencedBySystem = silenced
-        if (silenced) {
-            silencedAt = SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
+        val change = silenceChange(
+            wasSilenced = silencedBySystem,
+            isSilenced = own.isClientSilenced,
+            silencedForMs = now - silencedAt,
+            minSilenceForRebuildMs = MIN_SILENCE_FOR_REBUILD_MS,
+        ) ?: return
+        silencedBySystem = change.silenced
+        if (change.silenced) {
+            silencedAt = now
             Log.w(TAG, "The system silenced our microphone (session=$sessionId)")
             onCaptureEvent(CaptureEvent.SILENCED_BY_SYSTEM)
         } else {
             Log.i(TAG, "The system released our microphone (session=$sessionId)")
             onCaptureEvent(CaptureEvent.SILENCE_LIFTED)
-            if (SystemClock.elapsedRealtime() - silencedAt >= MIN_SILENCE_FOR_REBUILD_MS) {
+            if (change.rebuild) {
                 // A recorder that was silenced for a while is not trusted to
                 // come back on its own; the loop replaces it
                 captureRebuildRequested = true
@@ -567,7 +577,9 @@ class AudioBridge(
      */
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
-            onRecordingConfigChanged(configs)
+            // Inside this object `onRecordingConfigChanged(...)` is the
+            // override itself: calling it here recursed until the stack ran out
+            handleRecordingConfigChanged(configs)
         }
     }
     private var recordingCallbackRegistered = false
