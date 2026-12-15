@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import dev.tsdroid.data.LanguageCache
 import dev.tsdroid.data.SettingsStore
+import dev.tsdroid.ui.theme.LocalNightMode
 import dev.tsdroid.ui.theme.TsDroidTheme
 import dev.tsdroid.ui.screen.AppNavigation
 import dev.tsdroid.ui.screen.SplashScreen
@@ -67,6 +69,12 @@ class MainActivity : ComponentActivity() {
             val seedColor = AnimeWallpaperState.dominantColor.value
 
             TsDroidTheme(seedColor = if (showSplash) null else seedColor) {
+                // Applied whenever the resolved theme changes, the first frame included
+                val dark = LocalNightMode.current
+                DisposableEffect(dark) {
+                    applySystemBarAppearance(dark)
+                    onDispose { }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     val overlayHost = rememberGlassOverlayHostState()
                     val hazeState = remember { HazeState() }
@@ -92,5 +100,29 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Lets the status and navigation bar icons follow the app's theme.
+     *
+     * The style [enableEdgeToEdge] installs in [onCreate] decides between
+     * light and dark icons by the *system's* dark mode, so an app forced dark
+     * on a light phone — or the other way round — ends up with icons almost
+     * invisible against the content. This is the same edge-to-edge policy
+     * again, with only the detection answering with the app instead; it is
+     * re-applied on every theme change and, through the composition, after a
+     * recreation.
+     */
+    private fun applySystemBarAppearance(dark: Boolean) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(SCRIM_LIGHT, SCRIM_DARK) { dark },
+            navigationBarStyle = SystemBarStyle.auto(SCRIM_LIGHT, SCRIM_DARK) { dark },
+        )
+    }
+
+    companion object {
+        /** The scrims of the library's default system bar styles; they only matter below API 29. */
+        private val SCRIM_LIGHT = 0xE6FFFFFF.toInt()
+        private val SCRIM_DARK = 0x801B1B1B.toInt()
     }
 }
