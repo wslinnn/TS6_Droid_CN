@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -24,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -34,8 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tsdroid.data.AppLog
 import dev.tsdroid.han.R
+import dev.tsdroid.ui.theme.LocalReducedMotion
+import kotlinx.coroutines.launch
 
-/** In-app log viewer (debug builds only): 设置 → 更多 → 日志. */
+/** In-app log viewer: 设置 → 更多 → 日志. The ring buffer plus this process's logcat, read on demand. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogScreen(
@@ -44,11 +48,28 @@ fun LogScreen(
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val reducedMotion = LocalReducedMotion.current
+
+    val refresh = {
+        scope.launch {
+            AppLog.refresh()
+            if (AppLog.logcatReadFailed) {
+                Toast.makeText(context, R.string.diag_log_logcat_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Opening the screen reads the process's own logcat (native output included)
+    LaunchedEffect(Unit) {
+        refresh()
+    }
 
     // Keep the newest line in view as logs stream in
     LaunchedEffect(AppLog.lines.size) {
         if (AppLog.lines.isNotEmpty()) {
-            listState.animateScrollToItem(AppLog.lines.size - 1)
+            val last = AppLog.lines.size - 1
+            if (reducedMotion) listState.scrollToItem(last) else listState.animateScrollToItem(last)
         }
     }
 
@@ -62,6 +83,9 @@ fun LogScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { refresh() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh))
+                    }
                     IconButton(onClick = {
                         clipboard.setText(AnnotatedString(AppLog.lines.joinToString("\n")))
                         Toast.makeText(context, R.string.common_copied, Toast.LENGTH_SHORT).show()

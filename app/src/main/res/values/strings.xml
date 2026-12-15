@@ -238,6 +238,7 @@
     <string name="common_delete">Supprimer</string>
     <string name="diag_log_title">Journaux</string>
     <string name="diag_log_empty">Aucun journal pour l\'instant</string>
+    <string name="diag_log_logcat_failed">Lecture du journal de l\'appareil impossible ; seuls les journaux internes sont affichés</string>
 
     <!-- Mot de passe du canal -->
     <string name="channel_password_title">Mot de passe requis pour « %1$s »</string>

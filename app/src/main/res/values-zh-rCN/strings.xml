@@ -237,6 +237,7 @@
     <string name="common_delete">删除</string>
     <string name="diag_log_title">日志</string>
     <string name="diag_log_empty">暂无日志</string>
+    <string name="diag_log_logcat_failed">读取本机日志失败，仅显示应用内记录</string>
 
     <!-- 频道密码 -->
     <string name="channel_password_title">加入「%1$s」需要密码</string>
