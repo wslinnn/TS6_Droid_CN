@@ -80,13 +80,48 @@ class CaptureStateTest {
     }
 
     @Test
-    fun `a system silence replaces the reason, lifting it goes through recovering`() {
+    fun `a system silence replaces the reason, lifting it goes back to running`() {
         val silenced = nextCaptureStatus(status(RUNNING), SILENCED_BY_SYSTEM)
         assertEquals(status(UNAVAILABLE, Reason.SILENCED_BY_SYSTEM), silenced)
 
-        val recovering = nextCaptureStatus(silenced, SILENCE_LIFTED)
+        // A brief silence is not worth a rebuild: there is nothing to recover from
+        assertEquals(status(RUNNING), nextCaptureStatus(silenced, SILENCE_LIFTED))
+    }
+
+    @Test
+    fun `a rebuild after a long silence passes through recovering once it is announced`() {
+        val silenced = nextCaptureStatus(status(RUNNING), SILENCED_BY_SYSTEM)
+
+        val lifted = nextCaptureStatus(silenced, SILENCE_LIFTED)
+        val recovering = nextCaptureStatus(lifted, REBUILD_REQUESTED)
         assertEquals(status(RECOVERING), recovering)
         assertEquals(status(RUNNING), nextCaptureStatus(recovering, RECOVERED))
+    }
+
+    @Test
+    fun `progress of a session the system is silencing leaves the warning alone`() {
+        // The watchdog or the loop's own self-heal restarts or replaces the
+        // recorder while the microphone stays silenced: the recorder coming
+        // up says nothing about the silence
+        val silenced = status(UNAVAILABLE, Reason.SILENCED_BY_SYSTEM)
+        for (event in listOf(STARTED, REBUILD_REQUESTED, RECOVERED)) {
+            assertEquals(silenced, nextCaptureStatus(silenced, event))
+        }
+    }
+
+    @Test
+    fun `a silence that lands before the recorder is up still wins`() {
+        // The system's report can arrive ahead of the capture thread's first frame
+        val starting = nextCaptureStatus(CaptureStatus.IDLE, START_REQUESTED)
+        val silenced = nextCaptureStatus(starting, SILENCED_BY_SYSTEM)
+
+        assertEquals(status(UNAVAILABLE, Reason.SILENCED_BY_SYSTEM), nextCaptureStatus(silenced, STARTED))
+    }
+
+    @Test
+    fun `other reasons are not kept across progress`() {
+        // A failed recorder that somehow reports progress is a session that recovered
+        assertEquals(status(RUNNING), nextCaptureStatus(status(UNAVAILABLE, Reason.DEVICE_FAILED), STARTED))
     }
 
     @Test
@@ -104,5 +139,18 @@ class CaptureStateTest {
                 assertEquals(next.toString(), next.state == UNAVAILABLE, next.reason != null)
             }
         }
+    }
+
+    @Test
+    fun `the watchdog restarts capture that is not running, and one that stalled`() {
+        assertEquals(WatchdogStep.RESTART_NOT_RUNNING, watchdogStep(capturing = false, idleForMs = 0L, silencedBySystem = false, stallThresholdMs = 60_000L))
+        assertEquals(WatchdogStep.RESTART_STALLED, watchdogStep(capturing = true, idleForMs = 60_001L, silencedBySystem = false, stallThresholdMs = 60_000L))
+        assertEquals(WatchdogStep.NOTHING, watchdogStep(capturing = true, idleForMs = 60_000L, silencedBySystem = false, stallThresholdMs = 60_000L))
+    }
+
+    @Test
+    fun `the watchdog leaves a microphone the system is silencing alone`() {
+        // However long it stays silent: a new recorder would be silenced just the same
+        assertEquals(WatchdogStep.NOTHING, watchdogStep(capturing = true, idleForMs = 10 * 60_000L, silencedBySystem = true, stallThresholdMs = 60_000L))
     }
 }

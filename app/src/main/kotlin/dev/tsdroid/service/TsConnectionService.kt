@@ -29,8 +29,11 @@ import dev.tsdroid.han.R
 import dev.tsdroid.TsDroidApp
 import dev.tsdroid.bridge.AudioBridge
 import dev.tsdroid.bridge.AvatarCache
+import dev.tsdroid.bridge.CaptureUnavailableReason
 import dev.tsdroid.bridge.QualityMonitor
 import dev.tsdroid.bridge.TsClient
+import dev.tsdroid.bridge.WatchdogStep
+import dev.tsdroid.bridge.watchdogStep
 import dev.tsdroid.data.BookmarkStore
 import dev.tsdroid.data.MessageStore
 import dev.tsdroid.data.SettingsStore
@@ -557,12 +560,21 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             while (true) {
                 delay(MIC_WATCHDOG_INTERVAL_MS)
                 if (isStopping || !tsClient.isConnected) continue
-                if (!audioBridge.isCapturing.value) {
-                    Log.w(TAG, "Mic watchdog: capture not running while connected; restarting")
-                    restartCapture("watchdog restart")
-                } else {
-                    val idleFor = SystemClock.elapsedRealtime() - audioBridge.lastCaptureProgressAt
-                    if (idleFor > MIC_STALL_THRESHOLD_MS) {
+                when (
+                    watchdogStep(
+                        capturing = audioBridge.isCapturing.value,
+                        idleForMs = SystemClock.elapsedRealtime() - audioBridge.lastCaptureProgressAt,
+                        silencedBySystem = audioBridge.captureStatus.value.reason == CaptureUnavailableReason.SILENCED_BY_SYSTEM,
+                        stallThresholdMs = MIC_STALL_THRESHOLD_MS,
+                    )
+                ) {
+                    WatchdogStep.NOTHING -> Unit
+                    WatchdogStep.RESTART_NOT_RUNNING -> {
+                        Log.w(TAG, "Mic watchdog: capture not running while connected; restarting")
+                        restartCapture("watchdog restart")
+                    }
+                    WatchdogStep.RESTART_STALLED -> {
+                        val idleFor = SystemClock.elapsedRealtime() - audioBridge.lastCaptureProgressAt
                         Log.w(TAG, "Mic watchdog: no capture progress for ${idleFor}ms; forcing capture restart")
                         restartCapture("watchdog stall")
                     }

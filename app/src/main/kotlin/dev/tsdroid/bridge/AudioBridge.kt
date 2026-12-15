@@ -410,25 +410,75 @@ class AudioBridge(
             null
         } ?: return
         val own = configs.firstOrNull { it.clientAudioSessionId == sessionId } ?: return
-        val now = SystemClock.elapsedRealtime()
+        // Only this recorder's own silence has a duration to measure
+        val silencedForMs = if (silencedSessionId == sessionId) SystemClock.elapsedRealtime() - silencedAt else 0L
+        applySilence(sessionId, own.isClientSilenced, silencedForMs) { event -> onCaptureEvent(event) }
+    }
+
+    /**
+     * One report of whether the system is silencing our recording: the status
+     * follows it at once, and when a silence lifts, one that lasted a while
+     * asks the capture loop for a fresh recorder.
+     */
+    private fun applySilence(sessionId: Int, silenced: Boolean, silencedForMs: Long, emit: (CaptureEvent) -> Unit) {
         val change = silenceChange(
-            wasSilenced = silencedBySystem,
-            isSilenced = own.isClientSilenced,
-            silencedForMs = now - silencedAt,
+            wasSilenced = silencedSessionId == sessionId,
+            isSilenced = silenced,
+            silencedForMs = silencedForMs,
             minSilenceForRebuildMs = MIN_SILENCE_FOR_REBUILD_MS,
         ) ?: return
-        silencedBySystem = change.silenced
         if (change.silenced) {
-            silencedAt = now
+            silencedSessionId = sessionId
+            silencedAt = SystemClock.elapsedRealtime()
             Log.w(TAG, "The system silenced our microphone (session=$sessionId)")
-            onCaptureEvent(CaptureEvent.SILENCED_BY_SYSTEM)
+            emit(CaptureEvent.SILENCED_BY_SYSTEM)
         } else {
+            silencedSessionId = null
             Log.i(TAG, "The system released our microphone (session=$sessionId)")
-            onCaptureEvent(CaptureEvent.SILENCE_LIFTED)
+            emit(CaptureEvent.SILENCE_LIFTED)
             if (change.rebuild) {
                 // A recorder that was silenced for a while is not trusted to
                 // come back on its own; the loop replaces it
                 captureRebuildRequested = true
+            }
+        }
+    }
+
+    /**
+     * Judges the system's silence for [record] as the recorder comes into
+     * play, from what the system says right now instead of waiting for its
+     * next report.
+     *
+     * The system's callback only reports changes, and a recorder that starts
+     * out silenced is no change as far as a flag is concerned. So one born
+     * into a silence — a privacy switch, another app holding the microphone —
+     * says so here, and one that replaces a silenced recorder and is free
+     * ends the warning here. Neither is a silence with a duration, so neither
+     * is a reason to rebuild.
+     */
+    private fun judgeSilenceFor(record: AudioRecord, generation: Int) {
+        val sessionId = try {
+            record.audioSessionId
+        } catch (_: IllegalStateException) {
+            return
+        }
+        val silenced = try {
+            audioManager.activeRecordingConfigurations.any {
+                it.clientAudioSessionId == sessionId && it.isClientSilenced
+            }
+        } catch (_: Throwable) {
+            false
+        }
+        if (silenced) {
+            silencedSessionId = sessionId
+            silencedAt = SystemClock.elapsedRealtime()
+            Log.w(TAG, "The system silenced our microphone (session=$sessionId)")
+            captureEventIfCurrent(generation, CaptureEvent.SILENCED_BY_SYSTEM)
+        } else {
+            silencedSessionId = null
+            if (_captureStatus.value.reason == CaptureUnavailableReason.SILENCED_BY_SYSTEM) {
+                Log.i(TAG, "The system released our microphone (session=$sessionId)")
+                captureEventIfCurrent(generation, CaptureEvent.SILENCE_LIFTED)
             }
         }
     }
@@ -584,9 +634,18 @@ class AudioBridge(
     }
     private var recordingCallbackRegistered = false
 
-    /** Last silence state the system reported for our recording; only changes are acted upon. */
+    /**
+     * The recorder the system is silencing, by audio session id, or null.
+     *
+     * Kept per recorder rather than as a plain flag. The system's callback
+     * reports changes only, so a new recorder has to be judged on its own:
+     * one born into a silence that never lifted is still silenced, and one
+     * that follows a silenced recorder into a free microphone is not.
+     */
     @Volatile
-    private var silencedBySystem = false
+    private var silencedSessionId: Int? = null
+
+    /** When the silence of [silencedSessionId] began; how long it lasted decides whether its lift is worth a rebuild. */
     @Volatile
     private var silencedAt = 0L
 
@@ -820,6 +879,8 @@ class AudioBridge(
         captureScope = scope
         lastCaptureProgressAt = SystemClock.elapsedRealtime()
         requestAudioFocus()
+        // A recorder born into a system silence is unavailable from its first moment
+        judgeSilenceFor(record, generation)
 
         captureJob = scope.launch(captureDispatcher) {
             // Handles owned by this session only; the finally below releases
@@ -948,6 +1009,9 @@ class AudioBridge(
                         }
                         audioRecord = fresh
                     }
+                    // Judged before it counts as recovered: a replacement that
+                    // is free ends the silence warning, one still silenced keeps it
+                    judgeSilenceFor(fresh, generation)
                     zeroFrameStreak = 0
                     emptyReadStreak = 0
                     lastCaptureProgressAt = SystemClock.elapsedRealtime()

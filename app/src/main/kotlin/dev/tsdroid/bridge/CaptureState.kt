@@ -83,9 +83,12 @@ internal enum class CaptureEvent {
  * A start request always wins — whatever went wrong before, a new start is a
  * new attempt, so the state goes back to [CaptureState.STARTING]. Progress of
  * a session that is already over (a late event from a replaced capture loop)
- * is dropped rather than resurrecting a stopped session. When a system
- * silence lifts, the state goes through recovering, because the bridge
- * rebuilds the recorder on that edge.
+ * is dropped rather than resurrecting a stopped session. Progress of a
+ * session the system is silencing leaves that reason alone: the recorder
+ * reading or being replaced says nothing about the silence, which only the
+ * system can lift, and only [CaptureEvent.SILENCE_LIFTED] does. The lift
+ * itself is no rebuild — a brief silence is not worth one — so it goes back
+ * to running; a rebuild that does follow announces itself.
  */
 internal fun nextCaptureStatus(current: CaptureStatus, event: CaptureEvent): CaptureStatus {
     fun unavailable(reason: CaptureUnavailableReason) = CaptureStatus(CaptureState.UNAVAILABLE, reason)
@@ -97,20 +100,16 @@ internal fun nextCaptureStatus(current: CaptureStatus, event: CaptureEvent): Cap
         CaptureEvent.SILENCED_BY_SYSTEM -> unavailable(CaptureUnavailableReason.SILENCED_BY_SYSTEM)
         CaptureEvent.SILENCE_LIFTED ->
             if (current.reason == CaptureUnavailableReason.SILENCED_BY_SYSTEM) {
-                CaptureStatus(CaptureState.RECOVERING)
+                CaptureStatus(CaptureState.RUNNING)
             } else {
                 current
             }
         CaptureEvent.STARTED, CaptureEvent.REBUILD_REQUESTED, CaptureEvent.RECOVERED ->
-            if (current.state == CaptureState.IDLE) {
-                current
-            } else {
-                CaptureStatus(
-                    when (event) {
-                        CaptureEvent.REBUILD_REQUESTED -> CaptureState.RECOVERING
-                        else -> CaptureState.RUNNING
-                    },
-                )
+            when {
+                current.state == CaptureState.IDLE ||
+                    current.reason == CaptureUnavailableReason.SILENCED_BY_SYSTEM -> current
+                CaptureEvent.REBUILD_REQUESTED == event -> CaptureStatus(CaptureState.RECOVERING)
+                else -> CaptureStatus(CaptureState.RUNNING)
             }
     }
 }
@@ -141,4 +140,35 @@ internal fun silenceChange(
     wasSilenced == isSilenced -> null
     isSilenced -> SilenceChange(silenced = true, rebuild = false)
     else -> SilenceChange(silenced = false, rebuild = silencedForMs >= minSilenceForRebuildMs)
+}
+
+/** What the microphone watchdog does on one of its rounds. */
+internal enum class WatchdogStep {
+    NOTHING,
+
+    /** Capture is not running while the session needs it. */
+    RESTART_NOT_RUNNING,
+
+    /** Capture is running but has made no progress for longer than the stall threshold. */
+    RESTART_STALLED,
+}
+
+/**
+ * The watchdog's decision for one round while a session is up.
+ *
+ * A recorder the system is silencing makes no progress by design, and a
+ * restart would only put a silenced recorder in its place — while wiping the
+ * "silenced by the system" warning off the screen. That one is the user's to
+ * lift; the watchdog leaves it alone.
+ */
+internal fun watchdogStep(
+    capturing: Boolean,
+    idleForMs: Long,
+    silencedBySystem: Boolean,
+    stallThresholdMs: Long,
+): WatchdogStep = when {
+    !capturing -> WatchdogStep.RESTART_NOT_RUNNING
+    silencedBySystem -> WatchdogStep.NOTHING
+    idleForMs > stallThresholdMs -> WatchdogStep.RESTART_STALLED
+    else -> WatchdogStep.NOTHING
 }
