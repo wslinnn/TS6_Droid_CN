@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -161,6 +162,10 @@ private fun GlassDialogPanel(
                     onClick = onDismissRequest,
                 ),
         )
+        // The panel takes the touch itself, even where it has nothing to
+        // handle: without a pointer node of its own it is no hit target, and
+        // a tap on the title, the text or the padding goes straight through
+        // to the scrim behind it — which closes the dialog
         GlassSurface(
             wallpaper = null,
             shape = shape,
@@ -172,7 +177,8 @@ private fun GlassDialogPanel(
             modifier = Modifier
                 .align(Alignment.Center)
                 .padding(horizontal = 24.dp)
-                .widthIn(max = 420.dp),
+                .widthIn(max = 420.dp)
+                .pointerInput(Unit) {},
         ) {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                 Column(modifier = Modifier.padding(24.dp)) {
