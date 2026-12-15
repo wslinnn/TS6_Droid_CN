@@ -501,14 +501,12 @@ class TsClient {
                 _whisperTalkingUserIds.value = emptySet()
                 onSessionEnded()
             }
-            "connected" -> {
-                _state.value = ConnectionState.CONNECTED
-                // A fresh login: the server knows nothing about our last changes
-                updateGate.forgetServerView()
-            }
             // tslib 0.2.0 reconnect flow: a temporary drop emits
             // connection_lost and the native layer reconnects on its own;
-            // only a permanent loss still emits "disconnected"
+            // only a permanent loss still emits "disconnected". There is no
+            // "connected" to handle here: the native layer publishes that one
+            // on its broadcast only, never through waitEvents, and the
+            // connection state arrives with refreshState() instead
             "connection_lost" -> _state.value = ConnectionState.RECONNECTING
             "reconnected" -> {
                 _state.value = ConnectionState.CONNECTED

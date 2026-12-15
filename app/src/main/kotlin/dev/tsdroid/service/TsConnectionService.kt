@@ -160,9 +160,9 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     private var lastChannelId: Long? = null
 
     /**
-     * The channel a reconnect or a restore is on its way back to. Until we
-     * are there, the channel we briefly land in is not where "we are":
-     * neither for the next reconnect nor for the snapshot.
+     * The channel a reconnect is on its way back to. Until we are there, the
+     * channel we briefly land in is not where "we are": not for the next
+     * reconnect either.
      */
     private var rejoinTarget: Long? = null
 
@@ -175,13 +175,9 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
     // Debounce for "user is whispering" toasts (one per whisper burst)
     private var lastWhisperNotifyAt = 0L
 
-    private var isIntentionalDisconnect = false
     private var latestStartId = 0
     @Volatile private var isStopping = false
     @Volatile private var restartRequestedWhileStopping = false
-
-    /** True while the service is disconnecting and about to stop itself. */
-    val isShuttingDown: Boolean get() = isStopping
 
     /** Connection quality sampling + loss-driven Opus adaptation. */
     lateinit var qualityMonitor: QualityMonitor
@@ -697,7 +693,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             return IllegalStateException("Connection service is still stopping. Please try again.")
         }
 
-        isIntentionalDisconnect = false
         lastConnectAddress = address
         lastConnectNickname = nickname
         lastConnectPassword = password
@@ -734,18 +729,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
      */
     fun ensureCaptureRunning() {
         if (!audioBridge.isCapturing.value) audioBridge.startCapture(serviceScope)
-    }
-
-    /**
-     * Adds a part of the session whose state the server has to be told again
-     * whenever the connection is new. The replay follows registration order.
-     */
-    fun registerSessionComponent(component: SessionComponent) {
-        session.register(component)
-    }
-
-    fun unregisterSessionComponent(component: SessionComponent) {
-        session.unregister(component)
     }
 
     /**
@@ -958,7 +941,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         if (isStopping) return
         val stopStartId = latestStartId
         prepareToStop()
-        isIntentionalDisconnect = true
         serviceScope.launch(Dispatchers.IO) {
             try {
                 tsClient.disconnect()

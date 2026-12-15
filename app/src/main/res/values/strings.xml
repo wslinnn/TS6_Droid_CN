@@ -119,7 +119,7 @@
     <string name="section_chat">Chat</string>
     <string name="section_more">Plus</string>
 
-    <!-- Réglages : apparence, reprise automatique, réduction du bruit -->
+    <!-- Réglages : apparence, réduction du bruit -->
     <string name="theme_mode">Mode de thème</string>
     <string name="theme_mode_system">Système</string>
     <string name="theme_mode_light">Clair</string>

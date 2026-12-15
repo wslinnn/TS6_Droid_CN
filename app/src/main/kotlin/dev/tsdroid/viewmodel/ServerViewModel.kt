@@ -671,14 +671,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         chat?.setView(open, tab, pmKey)
     }
 
-    fun clearUnreadChannel() {
-        chat?.markChannelRead()
-    }
-
-    fun clearUnreadPrivateUser(convKey: String) {
-        chat?.markPrivateRead(convKey)
-    }
-
     /**
      * True while chat commands can actually reach the server. During the
      * native reconnect window `launchNativeCommand` silently drops commands

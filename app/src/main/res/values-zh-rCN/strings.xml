@@ -118,7 +118,7 @@
     <string name="section_chat">聊天</string>
     <string name="section_more">更多</string>
 
-    <!-- 设置：外观、后台恢复、降噪 -->
+    <!-- 设置：外观、降噪 -->
     <string name="theme_mode">主题模式</string>
     <string name="theme_mode_system">跟随系统</string>
     <string name="theme_mode_light">浅色</string>

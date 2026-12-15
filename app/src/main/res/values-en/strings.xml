@@ -118,7 +118,7 @@
     <string name="section_chat">Chat</string>
     <string name="section_more">More</string>
 
-    <!-- Settings: appearance, auto-restore, noise suppression -->
+    <!-- Settings: appearance, noise suppression -->
     <string name="theme_mode">Theme mode</string>
     <string name="theme_mode_system">System</string>
     <string name="theme_mode_light">Light</string>

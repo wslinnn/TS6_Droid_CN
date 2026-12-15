@@ -7,9 +7,8 @@ package dev.tsdroid.service
 fun interface SessionComponent {
     /**
      * The connection is up and knows nothing about us — a fresh connect, a
-     * reconnect of ours, a reconnect the native layer did on its own, a
-     * restore. Bring the server up to date with the state this component
-     * owns.
+     * reconnect of ours, a reconnect the native layer did on its own. Bring
+     * the server up to date with the state this component owns.
      */
     fun onSessionReady()
 }
