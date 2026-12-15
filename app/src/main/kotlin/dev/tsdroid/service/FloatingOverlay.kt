@@ -384,10 +384,20 @@ class FloatingOverlay<H>(
         updateVisibility()
     }
 
-    /** The screen changed orientation: put the window back inside it and docked. */
+    /**
+     * The screen changed orientation: each orientation keeps a spot of its
+     * own, so the window takes the one it has there — or is docked afresh
+     * when it has none yet. Kept inside the new screen either way.
+     */
     fun onScreenChanged() {
         landscape = host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        loadSavedPosition()
         val view = overlayView ?: return
+        params?.let { layout ->
+            layout.x = lastSavedX
+            layout.y = lastSavedY
+            postLayout(layout)
+        }
         view.post {
             snapToEdge()
             savePosition()
