@@ -18,6 +18,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.*
@@ -349,17 +350,6 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
             Log.w(TAG, "Network callback registration failed; falling back to timeout reconnect", e)
         }
 
-        // The bubble over other apps follows the session from here on, whether
-        // or not its window is ever shown
-        floatingOverlay = FloatingOverlay(
-            host = this,
-            scope = serviceScope,
-            tsClient = tsClient,
-            audioBridge = audioBridge,
-            avatarCache = AvatarCache(applicationContext.cacheDir),
-            onDisconnect = { disconnect() },
-        )
-
         chat = ChatJournal(
             scope = serviceScope,
             history = MessageStore(applicationContext),
@@ -379,6 +369,31 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
                 }
             },
         )
+
+        // The bubble over other apps follows the session from here on, whether
+        // or not its window is ever shown. It shows only while the app is not
+        // on screen: the activity callbacks on the app tell it when
+        floatingOverlay = FloatingOverlay(
+            host = this,
+            scope = serviceScope,
+            tsClient = tsClient,
+            audioBridge = audioBridge,
+            avatarCache = AvatarCache(applicationContext.cacheDir),
+            chat = chat,
+            overlayEnabled = SettingsStore(applicationContext).enableFloatingWindow,
+            // Live: connected, or on its way back (a drop's retry loop, or a restore)
+            isSessionLive = {
+                !isStopping && (
+                    tsClient.isConnected ||
+                        reconnectJob?.isActive == true ||
+                        resumeJob?.isActive == true
+                    )
+            },
+            onDisconnect = { disconnect() },
+        )
+        // A session restored while the app was away has no activity to send
+        // the "went to background" callback: it is already in the background
+        floatingOverlay.setAppInForeground(TsDroidApp.isAppForeground)
 
         startMicWatchdog()
 
@@ -1197,6 +1212,7 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
      */
     fun onAppForeground() {
         if (isStopping) return
+        floatingOverlay.setAppInForeground(true)
         if (foregroundTypes >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && foregroundTypes != foregroundServiceType()) {
             startServiceForeground()
         }
@@ -1204,6 +1220,12 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         resumedInBackground = false
         if (tsClient.isConnected) restartCapture("back in the foreground")
         updateNotification()
+    }
+
+    /** The app left the screen: the floating window (if enabled and permitted) belongs to the background now. */
+    fun onAppBackground() {
+        if (isStopping) return
+        floatingOverlay.setAppInForeground(false)
     }
 
     private fun adoptSessionIdentity(identity: Identity) {
@@ -1325,12 +1347,13 @@ class TsConnectionService : LifecycleService(), ViewModelStoreOwner, SavedStateR
         super.onTaskRemoved(rootIntent)
     }
 
-    fun showFloatingWindow() {
-        floatingOverlay.show()
+    fun hideFloatingWindow() {
+        if (::floatingOverlay.isInitialized) floatingOverlay.hide()
     }
 
-    fun hideFloatingWindow() {
-        floatingOverlay.hide()
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::floatingOverlay.isInitialized) floatingOverlay.onScreenChanged()
     }
 
     override fun onDestroy() {

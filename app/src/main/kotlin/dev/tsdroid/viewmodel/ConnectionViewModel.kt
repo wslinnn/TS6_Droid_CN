@@ -608,24 +608,6 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         return false
     }
 
-    fun showFloatingWindow() {
-        if (_connectionState.value != ConnectionState.CONNECTED) {
-            Log.d(TAG, "showFloatingWindow skipped: not connected (state=${_connectionState.value})")
-            return
-        }
-        Log.d(TAG, "showFloatingWindow: connected, invoking overlay")
-        TsConnectionService.instance?.showFloatingWindow() ?: run {
-            Log.d(TAG, "showFloatingWindow: no instance, cannot show overlay")
-        }
-    }
-
-    fun hideFloatingWindow() {
-        Log.d(TAG, "hideFloatingWindow")
-        TsConnectionService.instance?.hideFloatingWindow() ?: run {
-            Log.d(TAG, "hideFloatingWindow: no instance, cannot hide overlay")
-        }
-    }
-
     override fun onCleared() {
         serviceConnection?.let {
             try {

@@ -1,69 +1,144 @@
 package dev.tsdroid.service
 
 import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import dev.tsdroid.MainActivity
 import dev.tsdroid.data.AppLog as Log
+import dev.tsdroid.bridge.AudioBridge
+import dev.tsdroid.bridge.AvatarCache
+import dev.tsdroid.bridge.CaptureStatus
+import dev.tsdroid.bridge.CaptureUnavailableReason
+import dev.tsdroid.bridge.TsClient
+import dev.tsdroid.data.OverlayChatPreview
+import dev.tsdroid.data.PrivateChatPreview
+import dev.tsdroid.data.overlayChatPreview
+import dev.tsdroid.han.R
+import dev.tsdroid.ui.component.ChannelTreeRow
+import dev.tsdroid.ui.component.channelRows
+import dev.tsdroid.ui.theme.TsDroidTheme
+import dev.tsdroid.viewmodel.ChatMessage
+import dev.tslib.Channel
+import dev.tslib.ConnectionState
+import dev.tslib.User
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Headset
+import androidx.compose.material.icons.filled.HeadsetOff
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Divider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import dev.tsdroid.bridge.AudioBridge
-import dev.tsdroid.bridge.AvatarCache
-import dev.tsdroid.bridge.TsClient
-import dev.tsdroid.han.R
-import dev.tslib.Channel
-import dev.tslib.ConnectionState
-import dev.tslib.User
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * The three lists the floating panel can show.
+ */
+private enum class OverlayView { MEMBERS, CHANNELS, CHAT }
 
 /**
  * The window that sits over other apps while a session is up: a bubble for
- * whoever is talking, which opens into the channel's user list with mic,
- * output and disconnect.
+ * whoever is talking, which opens into a panel with the channel's user list,
+ * the channel tree and a chat preview, plus mic, output and disconnect.
  *
- * The overlay owns its window, its saved position and the speaker state
- * behind it. That state is tracked whether or not the window is on screen,
- * so showing it later displays the current situation without warming up.
- * The service shows and hides it; everything else about it lives here.
+ * The window shows only while the app itself is not on screen: the service
+ * tells it when the activity comes and goes ([setAppInForeground]), and it
+ * decides from that, the setting, the permission and the session whether it
+ * belongs on screen right now. Everything else about it — the speaker state
+ * behind the bubble, the panel, the window itself — lives here.
  *
  * [host] is the service the window belongs to. A ComposeView added straight
  * to the window manager has no activity above it, so the lifecycle, view
@@ -75,14 +150,19 @@ class FloatingOverlay<H>(
     private val tsClient: TsClient,
     private val audioBridge: AudioBridge,
     private val avatarCache: AvatarCache,
+    private val chat: ChatJournal,
+    overlayEnabled: Flow<Boolean>,
+    private val isSessionLive: () -> Boolean,
     private val onDisconnect: () -> Unit,
 ) where H : LifecycleService, H : ViewModelStoreOwner, H : SavedStateRegistryOwner {
 
     private val windowManager =
         host.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val handler = Handler(Looper.getMainLooper())
     private var overlayView: ComposeView? = null
-    private var overlayLayoutParams: WindowManager.LayoutParams? = null
+    private var params: WindowManager.LayoutParams? = null
 
+    // ── Who the bubble shows ──
     private var connected by mutableStateOf(false)
     private var channelName by mutableStateOf<String?>(null)
     private var activeSpeakerId by mutableStateOf<Int?>(null)
@@ -90,23 +170,44 @@ class FloatingOverlay<H>(
     private var activeSpeakerName by mutableStateOf<String?>(null)
     private var activeSpeakerAvatar by mutableStateOf<ImageBitmap?>(null)
 
-    // Delay mechanism for overlay speaker state changes
+    // Display debounce for the speaker state
     private var pendingSpeakerId: Int? = null
     private var speakerUpdateJob: Job? = null
-
-    // Delay mechanism for local user speaking state changes
     private var pendingLocalSpeaking: Boolean? = null
     private var localSpeakingJob: Job? = null
     private var delayedLocalSpeaking by mutableStateOf(false)
 
-    // Window state
+    // ── Badges and the chat preview ──
+    private var unreadChannel by mutableStateOf(0)
+    private var unreadPrivate by mutableStateOf(0)
+    private var chatPreview by mutableStateOf(OverlayChatPreview.EMPTY)
+
+    // ── Panel ──
     private var isExpanded by mutableStateOf(false)
-    private var positionBeforeExpand: Pair<Int, Int>? = null
+    private var panelView by mutableStateOf(OverlayView.MEMBERS)
+    private var collapsedChannels by mutableStateOf<Set<Long>>(emptySet())
+    private var passwordChannelId by mutableStateOf<Long?>(null)
+    private var talkHeld by mutableStateOf(false)
+    private var captureStatus by mutableStateOf(CaptureStatus.IDLE)
+
+    // ── Visibility ──
+    private var appInForeground = true
+    private var enabledNow = true
+
+    // ── Window placement ──
+    private var dragRemainderX = 0f
+    private var dragRemainderY = 0f
     private var lastSavedX = 100
     private var lastSavedY = 300
+    private var landscape = false
+    private var anchorX = 0
+    private var anchorWidth = 0
+    private var anchorDockedRight = false
+    private var anchorPending = false
+    private var keyboardVisible = false
 
     init {
-        // Load saved floating window position
+        landscape = host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         loadSavedPosition()
 
         // Active speaker comes from the talk-status StateFlows, not from the
@@ -160,27 +261,34 @@ class FloatingOverlay<H>(
         tsClient.state.onEach { state ->
             connected = state == ConnectionState.CONNECTED
             updateChannelName()
+            updateVisibility()
         }.launchIn(scope)
 
         tsClient.users.onEach {
             updateChannelName()
             refreshActiveSpeakerName()
+            // Arrived in the channel that asked for a password: the field has done its job
+            if (passwordChannelId != null && myChannelId() == passwordChannelId) {
+                closeKeyboardAndInput()
+            }
         }.launchIn(scope)
 
         tsClient.channels.onEach {
             updateChannelName()
         }.launchIn(scope)
 
+        // The server refused a password-less move: ask for the password inline
+        tsClient.channelPasswordRequired.onEach { channelId ->
+            passwordChannelId = channelId
+        }.launchIn(scope)
+
         // Listen to local voice activity and apply delay mechanism
         audioBridge.isLocalVoiceActive.onEach { isSpeaking ->
-            // Cancel any pending local speaking state change
             localSpeakingJob?.cancel()
             pendingLocalSpeaking = isSpeaking
 
-            // Delay local speaking state update to avoid flickering
             localSpeakingJob = scope.launch {
                 delay(SPEAKER_DELAY_MS)
-                // Only update if still the pending state
                 if (pendingLocalSpeaking == isSpeaking) {
                     delayedLocalSpeaking = isSpeaking
 
@@ -195,39 +303,67 @@ class FloatingOverlay<H>(
                 }
             }
         }.launchIn(scope)
+
+        // Chat preview and unread badges come from the session's journal, so
+        // what arrived while the app was away is already in there
+        combine(chat.channelMessages, chat.privateMessages, chat.unreadPrivate) { channel, private, unread ->
+            chatPreview = overlayChatPreview(channel, private, unread)
+            unreadPrivate = unread.values.sum()
+        }.launchIn(scope)
+        chat.unreadChannel.onEach { unreadChannel = it }.launchIn(scope)
+
+        audioBridge.captureStatus.onEach { captureStatus = it }.launchIn(scope)
+
+        overlayEnabled.onEach { enabled ->
+            enabledNow = enabled
+            updateVisibility()
+        }.launchIn(scope)
+    }
+
+    // ── Visibility ────────────────────────────────────────────────────────────
+
+    /** The app came to the front ([foreground] true) or left it. */
+    fun setAppInForeground(foreground: Boolean) {
+        if (appInForeground == foreground) return
+        appInForeground = foreground
+        updateVisibility()
+    }
+
+    /** Shows or hides the window as the current situation wants it. */
+    private fun updateVisibility() {
+        val wanted = !appInForeground && enabledNow && hasPermission() && isSessionLive()
+        if (wanted) show() else hide()
+    }
+
+    /** The screen changed orientation: put the window back inside it and docked. */
+    fun onScreenChanged() {
+        landscape = host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val view = overlayView ?: return
+        view.post {
+            snapToEdge()
+            savePosition()
+        }
     }
 
     private fun hasPermission(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(host)
     }
 
-    fun show() {
-        Log.d(TAG, "showFloatingWindow called")
+    private fun show() {
+        if (overlayView != null) return
         if (!hasPermission()) {
-            Log.w(TAG, "Cannot show floating window because overlay permission is missing")
-            return
-        }
-        if (overlayView != null) {
-            Log.d(TAG, "showFloatingWindow skipped: already visible")
+            Log.w(TAG, "Cannot show the floating window: overlay permission is missing")
             return
         }
 
-        val displayMetrics = host.resources.displayMetrics
-        val widthPx = (280 * displayMetrics.density).toInt()
-        val heightPx = (350 * displayMetrics.density).toInt()
-
-        val params = WindowManager.LayoutParams().apply {
+        val layoutParams = WindowManager.LayoutParams().apply {
             width = WindowManager.LayoutParams.WRAP_CONTENT
             height = WindowManager.LayoutParams.WRAP_CONTENT
-            type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
+            type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             format = PixelFormat.TRANSLUCENT
             flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             gravity = Gravity.TOP or Gravity.START
             x = lastSavedX
             y = lastSavedY
@@ -242,140 +378,270 @@ class FloatingOverlay<H>(
             setViewTreeSavedStateRegistryOwner(host)
 
             setContent {
-                val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-                val density = androidx.compose.ui.platform.LocalDensity.current
-                val screenWidthDp = configuration.screenWidthDp.dp
-                val screenHeightDp = configuration.screenHeightDp.dp
-
-                val channels by tsClient.channels.collectAsStateWithLifecycle()
-                val users by tsClient.users.collectAsStateWithLifecycle()
-                val isMicMuted by audioBridge.isMuted.collectAsStateWithLifecycle()
-                val isOutputMuted by audioBridge.isOutputMuted.collectAsStateWithLifecycle()
-                val isLocalVoiceActive by audioBridge.isLocalVoiceActive.collectAsStateWithLifecycle()
-
-                // Listen to local voice activity and apply delay mechanism
-                LaunchedEffect(isLocalVoiceActive) {
-                    // Cancel any pending local speaking state change
-                    localSpeakingJob?.cancel()
-                    pendingLocalSpeaking = isLocalVoiceActive
-
-                    // Delay local speaking state update to avoid flickering
-                    delay(SPEAKER_DELAY_MS)
-                    // Only update if still the pending state
-                    if (pendingLocalSpeaking == isLocalVoiceActive) {
-                        delayedLocalSpeaking = isLocalVoiceActive
-                    }
+                TsDroidTheme {
+                    OverlayContent()
                 }
-
-                FloatingOverlayContent(
-                    connected = connected,
-                    channelName = channelName,
-                    activeSpeakerName = activeSpeakerName,
-                    activeSpeakerAvatar = activeSpeakerAvatar,
-                    activeSpeakerIsWhisper = activeSpeakerIsWhisper,
-                    isLocalVoiceActive = delayedLocalSpeaking,
-                    isExpanded = isExpanded,
-                    onToggleExpand = {
-                        overlayLayoutParams?.let { layout ->
-                            if (!isExpanded) {
-                                // Saving position before expanding
-                                positionBeforeExpand = Pair(layout.x, layout.y)
-                                Log.d(TAG, "Saved position before expand: ${positionBeforeExpand}")
-                            } else {
-                                // Restore position when collapsing
-                                positionBeforeExpand?.let { (x, y) ->
-                                    layout.x = x
-                                    layout.y = y
-                                    try {
-                                        windowManager.updateViewLayout(this, layout)
-                                    } catch (_: Exception) {}
-                                    Log.d(TAG, "Restored position after collapse: ($x, $y)")
-                                }
-                                positionBeforeExpand = null
-                            }
-                        }
-                        isExpanded = !isExpanded
-                    },
-                    onDrag = { dx, dy ->
-                        overlayLayoutParams?.let { layout ->
-                            val metrics = host.resources.displayMetrics
-                            val maxX = metrics.widthPixels - this.width
-                            val maxY = metrics.heightPixels - this.height
-
-                            layout.x = (layout.x + dx.toInt()).coerceIn(0, maxOf(0, maxX))
-                            layout.y = (layout.y + dy.toInt()).coerceIn(0, maxOf(0, maxY))
-
-                            // Update cached position for persistence
-                            lastSavedX = layout.x
-                            lastSavedY = layout.y
-
-                            try {
-                                windowManager.updateViewLayout(this, layout)
-                            } catch (_: Exception) {}
-                        }
-                    },
-                    onSizeChange = { w, h ->
-                        overlayLayoutParams?.let { layout ->
-                            val metrics = host.resources.displayMetrics
-                            val maxX = metrics.widthPixels - w
-                            val maxY = metrics.heightPixels - h
-
-                            val newX = layout.x.coerceIn(0, maxOf(0, maxX))
-                            val newY = layout.y.coerceIn(0, maxOf(0, maxY))
-
-                            if (layout.x != newX || layout.y != newY) {
-                                layout.x = newX
-                                layout.y = newY
-                                try {
-                                    windowManager.updateViewLayout(this, layout)
-                                } catch (_: Exception) {}
-                            }
-                        }
-                    },
-                    channels = channels,
-                    users = users,
-                    isMicMuted = isMicMuted,
-                    isOutputMuted = isOutputMuted,
-                    onToggleMic = { audioBridge.toggleMute() },
-                    onToggleOutput = { audioBridge.toggleOutputMute() },
-                    onChannelClick = { channelId -> tsClient.moveToChannel(channelId) },
-                    // The red exit icon really disconnects (service stop +
-                    // session end); it does not just hide the panel
-                    onClose = onDisconnect
-                )
             }
         }
 
         overlayView = composeView
-        overlayLayoutParams = params
-        windowManager.addView(composeView, params)
+        params = layoutParams
+        try {
+            windowManager.addView(composeView, layoutParams)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to add the floating window", e)
+            overlayView = null
+            params = null
+        }
     }
 
+    /** Takes the window away. A hold that was open closes with it. */
     fun hide() {
-        Log.d(TAG, "hideFloatingWindow called")
+        endTalkHold()
+        setKeyboardVisible(false)
         overlayView?.let { view ->
             try {
-                // Save current position before removing the view
-                overlayLayoutParams?.let { params ->
-                    lastSavedX = params.x
-                    lastSavedY = params.y
-                    savePosition()
+                // A window that disappears while its password field had the
+                // focus would otherwise leave the keyboard on screen
+                val imm = host.getSystemService(InputMethodManager::class.java)
+                imm?.hideSoftInputFromWindow(view.windowToken, 0)
+                params?.let { layout ->
+                    lastSavedX = layout.x
+                    lastSavedY = layout.y
                 }
+                savePosition()
                 windowManager.removeViewImmediate(view)
             } catch (_: Exception) {
             }
         }
         overlayView = null
-        overlayLayoutParams = null
+        params = null
+        // The next time it appears it should be the bubble again, not a panel the user left open
         isExpanded = false
+        passwordChannelId = null
+        if (panelView == OverlayView.CHAT) panelView = OverlayView.MEMBERS
+    }
+
+    // ── Window placement ──────────────────────────────────────────────────────
+
+    /** Moves the window by a drag delta, carrying the sub-pixel part to the next event. */
+    private fun moveBy(dx: Float, dy: Float) {
+        val layout = params ?: return
+        val view = overlayView ?: return
+        val metrics = host.resources.displayMetrics
+        val maxX = (metrics.widthPixels - view.width).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - view.height).coerceAtLeast(0)
+        val (stepX, remainderX) = dragStep(dx, dragRemainderX)
+        val (stepY, remainderY) = dragStep(dy, dragRemainderY)
+        dragRemainderX = remainderX
+        dragRemainderY = remainderY
+        layout.x = (layout.x + stepX).coerceIn(0, maxX)
+        layout.y = (layout.y + stepY).coerceIn(0, maxY)
+        lastSavedX = layout.x
+        lastSavedY = layout.y
+        postLayout(layout)
+    }
+
+    /** The finger let go: dock the window against the nearer side edge. */
+    private fun endDrag() {
+        snapToEdge()
+        savePosition()
+    }
+
+    private fun snapToEdge() {
+        val layout = params ?: return
+        val view = overlayView ?: return
+        val metrics = host.resources.displayMetrics
+        val margin = (EDGE_MARGIN_DP * metrics.density).toInt()
+        val (x, y) = snapPosition(
+            x = layout.x,
+            y = layout.y,
+            windowWidth = view.width,
+            windowHeight = view.height,
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            margin = margin,
+        )
+        layout.x = x
+        layout.y = y
+        lastSavedX = x
+        lastSavedY = y
+        postLayout(layout)
+    }
+
+    /**
+     * Expanding and collapsing changes the window's size, which lands after
+     * the next layout. The anchor captured when toggling keeps the docked
+     * edge in place while the window grows or shrinks, applied on every size
+     * change until the new size has settled.
+     */
+    private fun toggleExpanded() {
+        val layout = params
+        val view = overlayView
+        if (layout != null && view != null) {
+            anchorX = layout.x
+            anchorWidth = view.width
+            anchorDockedRight = layout.x + view.width / 2 >= host.resources.displayMetrics.widthPixels / 2
+            anchorPending = true
+            view.postDelayed({ anchorPending = false }, ANCHOR_WINDOW_MS)
+        }
+        isExpanded = !isExpanded
+        if (!isExpanded) {
+            passwordChannelId = null
+            if (panelView == OverlayView.CHAT) panelView = OverlayView.MEMBERS
+        }
+    }
+
+    private fun applyToggleAnchor() {
+        val layout = params ?: return
+        val view = overlayView ?: return
+        val metrics = host.resources.displayMetrics
+        layout.x = if (anchorDockedRight) anchorX + anchorWidth - view.width else anchorX
+        layout.x = layout.x.coerceIn(0, (metrics.widthPixels - view.width).coerceAtLeast(0))
+        layout.y = layout.y.coerceIn(0, (metrics.heightPixels - view.height).coerceAtLeast(0))
+        lastSavedX = layout.x
+        lastSavedY = layout.y
+        postLayout(layout)
+    }
+
+    /**
+     * Records the new window size. A layout callback must not move the
+     * window: `updateViewLayout` from here is the crash the drag triggers,
+     * because a drag and a size change land in the same frame. The move is
+     * posted instead.
+     */
+    private fun onSizeChanged(width: Int, height: Int) {
+        if (anchorPending) {
+            overlayView?.post { applyToggleAnchor() }
+        }
+        val layout = params ?: return
+        val metrics = host.resources.displayMetrics
+        val x = layout.x.coerceIn(0, (metrics.widthPixels - width).coerceAtLeast(0))
+        val y = layout.y.coerceIn(0, (metrics.heightPixels - height).coerceAtLeast(0))
+        if (x != layout.x || y != layout.y) {
+            layout.x = x
+            layout.y = y
+            lastSavedX = x
+            lastSavedY = y
+            postLayout(layout)
+        }
+    }
+
+    /** Every window move goes through here, off the layout callback. */
+    private fun postLayout(layout: WindowManager.LayoutParams) {
+        val view = overlayView ?: return
+        handler.post {
+            if (overlayView !== view) return@post
+            try {
+                windowManager.updateViewLayout(view, layout)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Lets a text field inside the window receive the keyboard.
+     *
+     * The window runs with `FLAG_NOT_FOCUSABLE` so it never steals focus from
+     * the app underneath — and a non-focusable window cannot get an IME.
+     * While the password field is open the flag is cleared and the field
+     * focused; once it closes the flag goes back.
+     */
+    private fun setKeyboardVisible(visible: Boolean) {
+        if (keyboardVisible == visible) return
+        val view = overlayView ?: return
+        keyboardVisible = visible
+        val layout = params ?: return
+        val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val altFocusableIm = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        if (visible) {
+            layout.flags = (layout.flags and notFocusable.inv()) and altFocusableIm.inv()
+            layout.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        } else {
+            layout.flags = layout.flags or notFocusable
+            layout.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+        }
+        postLayout(layout)
+        if (visible) {
+            view.requestFocus()
+            // The flag change has to reach the window manager before the IME can attach
+            view.postDelayed({
+                if (keyboardVisible) {
+                    val imm = host.getSystemService(InputMethodManager::class.java)
+                    imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }, KEYBOARD_DELAY_MS)
+        } else {
+            view.clearFocus()
+            val imm = host.getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        }
+    }
+
+    // ── Actions ───────────────────────────────────────────────────────────────
+
+    /** A hold on the bubble starts talking; only a microphone that starts out closed can be opened. */
+    private fun beginTalkHold() {
+        if (talkHeld || !audioBridge.isMuted.value) return
+        talkHeld = true
+        audioBridge.setPushToTalkHeld(true)
+    }
+
+    private fun endTalkHold() {
+        if (!talkHeld) return
+        talkHeld = false
+        audioBridge.setPushToTalkHeld(false)
+    }
+
+    /** A channel row was tapped: try without a password; a refusal opens the inline field. */
+    private fun onChannelClick(channel: Channel) {
+        passwordChannelId = null
+        closeKeyboardAndInput()
+        tsClient.moveToChannel(channel.id)
+    }
+
+    private fun submitChannelPassword(channelId: Long, password: String) {
+        if (password.isEmpty()) return
+        tsClient.moveToChannel(channelId, password)
+    }
+
+    private fun closeKeyboardAndInput() {
+        passwordChannelId = null
+        setKeyboardVisible(false)
+    }
+
+    private fun toggleCollapsed(channelId: Long) {
+        collapsedChannels = if (channelId in collapsedChannels) {
+            collapsedChannels - channelId
+        } else {
+            collapsedChannels + channelId
+        }
+    }
+
+    /** The header's home button: the app comes forward, and the window hides on its own. */
+    private fun openApp() {
+        try {
+            host.startActivity(
+                Intent(host, MainActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not bring the app to the front", e)
+        }
+    }
+
+    // ── Session helpers ───────────────────────────────────────────────────────
+
+    private fun myChannelId(): Long? {
+        val myId = tsClient.clientId ?: return null
+        return tsClient.users.value.find { it.id == myId }?.channelId
     }
 
     private fun updateChannelName() {
-        val myId = tsClient.clientId ?: return
-        val currentChannelId = tsClient.users.value.find { it.id == myId }?.channelId
-        channelName = currentChannelId?.let { channelId ->
-            tsClient.channels.value.find { it.id == channelId }?.name
-        }
+        val currentChannelId = myChannelId() ?: return
+        channelName = tsClient.channels.value.find { it.id == currentChannelId }?.name
     }
 
     private fun refreshActiveSpeakerName() {
@@ -387,9 +653,8 @@ class FloatingOverlay<H>(
         activeSpeakerId = speakerId
         activeSpeakerIsWhisper = isWhisper
         activeSpeakerName = findUserNickname(speakerId)
-        // Cached avatar only — ServerViewModel loads avatars as the user list
-        // refreshes; re-downloading on every talk burst spams the server with
-        // transfers
+        // Cached avatar only — re-downloading on every talk burst would spam
+        // the server with transfers
         val speakerUser = tsClient.users.value.find { it.id == speakerId }
         val uid = speakerUser?.uid
         activeSpeakerAvatar =
@@ -408,345 +673,768 @@ class FloatingOverlay<H>(
     }
 
     private fun savePosition() {
-        val prefs = host.getSharedPreferences("floating_window_prefs", Context.MODE_PRIVATE)
+        val prefs = host.getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE)
         prefs.edit().apply {
-            putInt("position_x", lastSavedX)
-            putInt("position_y", lastSavedY)
+            putInt(if (landscape) "position_x_land" else "position_x", lastSavedX)
+            putInt(if (landscape) "position_y_land" else "position_y", lastSavedY)
             apply()
         }
-        Log.d(TAG, "Saved floating window position: ($lastSavedX, $lastSavedY)")
     }
 
     private fun loadSavedPosition() {
-        val prefs = host.getSharedPreferences("floating_window_prefs", Context.MODE_PRIVATE)
-        lastSavedX = prefs.getInt("position_x", 100)
-        lastSavedY = prefs.getInt("position_y", 300)
-        Log.d(TAG, "Loaded floating window position: ($lastSavedX, $lastSavedY)")
+        val prefs = host.getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE)
+        val xKey = if (landscape) "position_x_land" else "position_x"
+        val yKey = if (landscape) "position_y_land" else "position_y"
+        lastSavedX = prefs.getInt(xKey, 100)
+        lastSavedY = prefs.getInt(yKey, 300)
     }
 
-    @Composable
-    private fun FloatingOverlayContent(
-        connected: Boolean,
-        channelName: String?,
-        activeSpeakerName: String?,
-        activeSpeakerAvatar: ImageBitmap?,
-        activeSpeakerIsWhisper: Boolean,
-        isLocalVoiceActive: Boolean,
-        isExpanded: Boolean,
-        onToggleExpand: () -> Unit,
-        onDrag: (Float, Float) -> Unit,
-        onSizeChange: (Int, Int) -> Unit,
-        channels: List<Channel>,
-        users: List<User>,
-        isMicMuted: Boolean,
-        isOutputMuted: Boolean,
-        onToggleMic: () -> Unit,
-        onToggleOutput: () -> Unit,
-        onChannelClick: (Long) -> Unit,
-        onClose: () -> Unit
-    ) {
-        val CardBackgroundTransparent = Color(0x991A1A1A) // ~60% alpha dark glass base
-        val SurfaceMutedTransparent = Color(0x33FFFFFF) // Subdued element backgrounds
+    // ── Compose content ───────────────────────────────────────────────────────
 
-        // Find current channel users
+    @Composable
+    private fun OverlayContent() {
         val myId = tsClient.clientId
-        val currentChannelId = users.find { it.id == myId }?.channelId
-        val activeUsers = users.filter { it.channelId == currentChannelId }
+        val users by tsClient.users.collectAsStateWithLifecycle()
+        val channels by tsClient.channels.collectAsStateWithLifecycle()
+        val isMicMuted by audioBridge.isMuted.collectAsStateWithLifecycle()
+        val isOutputMuted by audioBridge.isOutputMuted.collectAsStateWithLifecycle()
 
         Box(
             modifier = Modifier
                 .wrapContentSize()
-                .background(Color.Transparent) // Force the root container token to be 100% transparent
-                .onSizeChanged { size -> onSizeChange(size.width, size.height) }
+                .background(Color.Transparent)
+                .onSizeChanged { size -> onSizeChanged(size.width, size.height) },
         ) {
-            if (!isExpanded) {
-                // --- COLLAPSED AVATAR BUBBLE ---
-                // Try to get local user avatar even when not speaking
-                val localUser = myId?.let { users.find { u -> u.id == it } }
-                val localUid = localUser?.uid
+            if (isExpanded) {
+                OverlayPanel(
+                    myId = myId,
+                    users = users,
+                    channels = channels,
+                    isMicMuted = isMicMuted,
+                    isOutputMuted = isOutputMuted,
+                )
+            } else {
+                OverlayBubble(myId = myId, users = users, isMicMuted = isMicMuted)
+            }
+        }
+    }
 
-                // Check if local user is speaking:
-                // 1. Local audio activity (may fail after screen off on some devices)
-                // 2. Server-reported talk status (reliable even after screen off)
-                val isLocalUserSpeaking = myId != null && (isLocalVoiceActive || activeSpeakerId == myId)
-                // Check if remote user is speaking based on activeSpeakerName
-                val isRemoteUserSpeaking = activeSpeakerId != null && activeSpeakerId != myId
-                // Combined speaking state
-                val isSpeaking = isLocalUserSpeaking || isRemoteUserSpeaking
+    @Composable
+    private fun OverlayBubble(myId: Int?, users: List<User>, isMicMuted: Boolean) {
+        // The box is a size larger than the circle so the badges can sit on
+        // the rim without being clipped by it
+        Box(modifier = Modifier.size(BUBBLE_TOUCH_SIZE), contentAlignment = Alignment.Center) {
+            val localUser = myId?.let { id -> users.find { it.id == id } }
+            val localUid = localUser?.uid
+            val isLocalUserSpeaking = myId != null && (delayedLocalSpeaking || activeSpeakerId == myId)
+            val isRemoteUserSpeaking = activeSpeakerId != null && activeSpeakerId != myId
+            val isSpeaking = isLocalUserSpeaking || isRemoteUserSpeaking
 
-                // Determine which avatar to show in the bubble
-                val displayAvatar = if (isLocalUserSpeaking) {
-                    // When local user is speaking, show our own avatar
+            val displayAvatar = when {
+                isLocalUserSpeaking -> {
                     if (!localUid.isNullOrEmpty()) {
-                        val cached = avatarCache.getAvatar(localUid, localUser?.avatarId)
-                        if (cached != null) cached else activeSpeakerAvatar
+                        avatarCache.getAvatar(localUid, localUser?.avatarId) ?: activeSpeakerAvatar
                     } else {
                         activeSpeakerAvatar
                     }
-                } else if (isRemoteUserSpeaking) {
-                    // When remote user is speaking, show their avatar
-                    activeSpeakerAvatar
+                }
+                isRemoteUserSpeaking -> activeSpeakerAvatar
+                else -> if (!localUid.isNullOrEmpty()) avatarCache.getAvatar(localUid, localUser?.avatarId) else null
+            }
+
+            // Amber ring marks a whisper speaker; own speech never arrives as
+            // talk status, so gate it on the whisper mode
+            val isLocalUserWhispering = isLocalUserSpeaking && WhisperManager.isWhisperActive
+            val borderColor = when {
+                talkHeld -> Color(0xFFFFB300)
+                isLocalUserWhispering -> Color(0xFFFFB300)
+                isRemoteUserSpeaking && activeSpeakerIsWhisper -> Color(0xFFFFB300)
+                isSpeaking -> Color(0xFF2196F3)
+                else -> Color(0x4DFFFFFF)
+            }
+            val borderWidth = if (isSpeaking || talkHeld) 2.dp else 1.dp
+
+            BubbleSurface(
+                borderWidth = borderWidth,
+                borderColor = borderColor,
+                onTap = { toggleExpanded() },
+                onDrag = { dx, dy -> moveBy(dx, dy) },
+                onDragEnd = { endDrag() },
+                onHoldStart = { beginTalkHold() },
+                onHoldEnd = { endTalkHold() },
+            ) {
+                if (displayAvatar != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = displayAvatar,
+                        contentDescription = stringResource(R.string.overlay_avatar),
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else if (isSpeaking) {
+                    Icon(
+                        Icons.Default.Person,
+                        contentDescription = stringResource(R.string.overlay_active_speaker),
+                        tint = Color.White,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
                 } else {
-                    // When nobody is speaking, still show local user avatar
-                    if (!localUid.isNullOrEmpty()) {
-                        avatarCache.getAvatar(localUid, localUser?.avatarId)
-                    } else null
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_launcher_foreground),
+                        contentDescription = stringResource(R.string.overlay_open_panel),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxSize(0.8f),
+                        contentScale = ContentScale.Crop,
+                    )
                 }
+                // Expand affordance: a subtle chevron so the bubble reads as tappable
+                Icon(
+                    Icons.Default.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .size(14.dp)
+                        .background(Color(0x991A1A1A), CircleShape),
+                )
+            }
 
-                // Amber ring marks a whisper speaker (distinct from channel-talk blue);
-                // own speech never arrives as talk status, so gate it on whisper mode
-                val isLocalUserWhispering = isLocalUserSpeaking && WhisperManager.isWhisperActive
-                val borderColor = when {
-                    isLocalUserWhispering -> Color(0xFFFFB300)
-                    isRemoteUserSpeaking && activeSpeakerIsWhisper -> Color(0xFFFFB300)
-                    isSpeaking -> Color(0xFF2196F3)
-                    else -> Color(0x4DFFFFFF)
-                }
-                val borderWidth = if (isSpeaking) 2.dp else 1.dp
-
+            // Unread: channel messages plus every private conversation
+            val unread = unreadChannel + unreadPrivate
+            if (unread > 0) {
                 Surface(
                     modifier = Modifier
-                        .size(40.dp) // Make smaller
-                        .pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragEnd = { savePosition() },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    onDrag(dragAmount.x, dragAmount.y)
-                                },
-                            )
-                        }
-                        .clickable { onToggleExpand() },
+                        .align(Alignment.TopEnd)
+                        .size(18.dp),
                     shape = CircleShape,
-                    color = CardBackgroundTransparent, // Semitransparent ring
-                    border = BorderStroke(borderWidth, borderColor)
+                    color = Color(0xFFD32F2F),
+                    border = BorderStroke(1.5.dp, Color(0xE61A1A1A)),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        // Render Avatar Circle + Mini Speaker Waveform Indicator
-                        if (displayAvatar != null) {
-                            // Have an avatar available: show it
-                            androidx.compose.foundation.Image(
-                                bitmap = displayAvatar,
-                                contentDescription = stringResource(R.string.overlay_avatar),
-                                modifier = Modifier.fillMaxSize().clip(CircleShape),
-                                contentScale = ContentScale.Crop,
-                                alpha = 1.0f
-                            )
-                        } else if (isSpeaking) {
-                            // Speaking but no avatar: show person icon
-                            Icon(
-                                Icons.Default.Person,
-                                contentDescription = stringResource(R.string.overlay_active_speaker),
-                                tint = Color.White,
-                                modifier = Modifier.align(Alignment.Center)
-                            )
-                        } else {
-                            // No speaker: Show software logo
-                            androidx.compose.foundation.Image(
-                                painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_launcher_foreground),
-                                contentDescription = stringResource(R.string.overlay_open_panel),
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .fillMaxSize(0.8f),
-                                contentScale = ContentScale.Crop
-                            )
-                        }
-                        // Expand affordance: subtle chevron so the bubble reads
-                        // as tappable rather than a passive avatar
-                        Icon(
-                            Icons.Default.KeyboardArrowUp,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .size(14.dp)
-                                .background(Color(0x991A1A1A), CircleShape),
+                        Text(
+                            text = if (unread > 99) "99+" else unread.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            color = Color.White,
                         )
                     }
                 }
-            } else {
-                // --- EXPANDED MINIMALIST PANEL ---
-                Card(
+            }
+            if (isMicMuted) {
+                Surface(
                     modifier = Modifier
-                        .width(200.dp)
-                        .height(240.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardBackgroundTransparent), // Blends flawlessly over game/desktop backgrounds
-                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                        .align(Alignment.BottomEnd)
+                        .size(18.dp),
+                    shape = CircleShape,
+                    color = Color(0xFFD32F2F),
+                    border = BorderStroke(1.5.dp, Color(0xE61A1A1A)),
                 ) {
-                    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                        // 1. Header Row (Title + Minimize Button)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .pointerInput(Unit) {
-                                    detectDragGestures(
-                                        onDragEnd = { savePosition() },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            onDrag(dragAmount.x, dragAmount.y)
-                                        },
-                                    )
-                                }
-                                .padding(bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(
-                                        if (connected) Color(0xFF4CAF50) else Color(0xFFF44336),
-                                        CircleShape
-                                    )
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = channelName ?: stringResource(R.string.overlay_offline),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            IconButton(onClick = onToggleExpand, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.overlay_minimize), tint = Color.White)
-                            }
-                        }
-
-                        Divider(color = SurfaceMutedTransparent, thickness = 1.dp)
-
-                        // 2. Simplified Channel User List (Scrollable, clean list items)
-                        LazyColumn(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp)
-                        ) {
-                            items(activeUsers, key = { it.id }) { user ->
-                                val isSpeaking = if (user.id == myId) (isLocalVoiceActive || activeSpeakerId == myId) else user.id == activeSpeakerId
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // Use smaller avatar for the expanded list instead of green dot
-                                    var avatarBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-
-                                    LaunchedEffect(user.uid) {
-                                        if (!user.uid.isNullOrEmpty()) {
-                                            val cached = avatarCache.getAvatar(user.uid, user.avatarId)
-                                            if (cached != null) {
-                                                avatarBitmap = cached
-                                            } else if (!avatarCache.hasNoAvatar(user.uid, user.avatarId)) {
-                                                // The download spans several user-list
-                                                // re-emissions (connect storm) — on resume,
-                                                // skip the write if this slot was recreated:
-                                                // writing a disposed remember state races
-                                                // composition apply and crashes the Recomposer
-                                                avatarCache.loadAvatar(user.uid, user.avatarId, tsClient)
-                                                if (isActive) {
-                                                    avatarBitmap = avatarCache.getAvatar(user.uid, user.avatarId)
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .border(
-                                                width = if (isSpeaking) 2.dp else 0.dp,
-                                                color = if (isSpeaking) Color(0xFF2196F3) else Color.Transparent,
-                                                shape = CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (avatarBitmap != null) {
-                                            androidx.compose.foundation.Image(
-                                                bitmap = avatarBitmap!!,
-                                                contentDescription = null,
-                                                modifier = Modifier.fillMaxSize().clip(CircleShape),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                        } else {
-                                            Icon(
-                                                Icons.Default.Person,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = user.nickname,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (isSpeaking) Color.White else Color(0xCCFFFFFF),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-
-                        Divider(color = SurfaceMutedTransparent, thickness = 1.dp)
-
-                        // 4. Quick Actions Toolbar (Mute, Deafen, Disconnect) with alpha surfaces
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Mic Mute Toggle
-                            IconButton(
-                                onClick = onToggleMic,
-                                modifier = Modifier.background(
-                                    if (isMicMuted) Color(0x66F44336) else SurfaceMutedTransparent,
-                                    CircleShape
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                    contentDescription = stringResource(if (isMicMuted) R.string.unmute_mic else R.string.mute_mic),
-                                    tint = Color.White
-                                )
-                            }
-
-                            // Output Mute Toggle
-                            IconButton(
-                                onClick = onToggleOutput,
-                                modifier = Modifier.background(
-                                    if (isOutputMuted) Color(0x66F44336) else SurfaceMutedTransparent,
-                                    CircleShape
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = if (isOutputMuted) Icons.Default.HeadsetOff else Icons.Default.Headset,
-                                    contentDescription = stringResource(if (isOutputMuted) R.string.notif_unmute else R.string.notif_mute),
-                                    tint = Color.White
-                                )
-                            }
-
-                            // Disconnect
-                            IconButton(
-                                onClick = onClose,
-                                modifier = Modifier.background(SurfaceMutedTransparent, CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ExitToApp,
-                                    contentDescription = stringResource(R.string.disconnect),
-                                    tint = Color(0xFFFF5252)
-                                )
-                            }
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.MicOff,
+                            contentDescription = stringResource(R.string.mute_mic),
+                            tint = Color.White,
+                            modifier = Modifier.size(11.dp),
+                        )
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * The bubble with its gesture: tap expands, drag moves the window, and a
+     * long press holds the microphone open until the finger lifts.
+     *
+     * The hold waits out the long-press timeout on its own terms rather than
+     * with Compose's helpers: those treat the drag handler's consumed moves
+     * (and a finger that leaves the node) as a cancel, which used to close
+     * the microphone mid-sentence.
+     */
+    @Composable
+    private fun BubbleSurface(
+        borderWidth: androidx.compose.ui.unit.Dp,
+        borderColor: Color,
+        onTap: () -> Unit,
+        onDrag: (Float, Float) -> Unit,
+        onDragEnd: () -> Unit,
+        onHoldStart: () -> Unit,
+        onHoldEnd: () -> Unit,
+        content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
+    ) {
+        var dragged by remember { mutableStateOf(false) }
+        var suppressClick by remember { mutableStateOf(false) }
+        var holdOwnsBubble by remember { mutableStateOf(false) }
+        var windowMoved by remember { mutableStateOf(false) }
+        val micClosed by rememberUpdatedState(audioBridge.isMuted.value)
+        val latestHoldStart by rememberUpdatedState(onHoldStart)
+        val latestHoldEnd by rememberUpdatedState(onHoldEnd)
+        val haptics = LocalHapticFeedback.current
+
+        Surface(
+            modifier = Modifier
+                .size(BUBBLE_SIZE)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        dragged = false
+                        suppressClick = false
+                        windowMoved = false
+                        // Only a microphone that starts out closed can be opened by a hold
+                        if (!micClosed) return@awaitEachGesture
+                        if (!awaitHoldStart(down, dragStarted = { dragged })) return@awaitEachGesture
+
+                        suppressClick = true
+                        holdOwnsBubble = true
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestHoldStart()
+                        try {
+                            val escape = awaitHoldEnd(down)
+                            if (escape != null) {
+                                // The finger is dragging rather than holding:
+                                // hand the gesture over, movement included
+                                holdOwnsBubble = false
+                                windowMoved = true
+                                onDrag(escape.x, escape.y)
+                            }
+                        } finally {
+                            holdOwnsBubble = false
+                            // A cancelled gesture and a normal lift both have to close the microphone
+                            latestHoldEnd()
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { dragged = true },
+                        onDragEnd = { if (windowMoved) onDragEnd() },
+                        onDragCancel = { if (windowMoved) onDragEnd() },
+                    ) { change, amount ->
+                        change.consume()
+                        // A hold owns the bubble until its escape fires: a
+                        // trembling hand must not throw the window across the screen
+                        if (holdOwnsBubble) return@detectDragGestures
+                        windowMoved = true
+                        onDrag(amount.x, amount.y)
+                    }
+                }
+                .clickable {
+                    if (dragged || suppressClick) {
+                        dragged = false
+                        suppressClick = false
+                    } else {
+                        onTap()
+                    }
+                },
+            shape = CircleShape,
+            color = Color(0x991A1A1A),
+            border = BorderStroke(borderWidth, borderColor),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                content()
+            }
+        }
+    }
+
+    @Composable
+    private fun OverlayPanel(
+        myId: Int?,
+        users: List<User>,
+        channels: List<Channel>,
+        isMicMuted: Boolean,
+        isOutputMuted: Boolean,
+    ) {
+        val configuration = LocalConfiguration.current
+        val panelMaxHeight = minOf(PANEL_MAX_HEIGHT, configuration.screenHeightDp.dp - 24.dp)
+        Surface(
+            modifier = Modifier
+                .width(PANEL_WIDTH)
+                .heightIn(max = panelMaxHeight),
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xF21A1A1A),
+            border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                PanelHeader()
+
+                if (captureStatus.state == dev.tsdroid.bridge.CaptureState.UNAVAILABLE) {
+                    WarningStrip(
+                        text = when (captureStatus.reason) {
+                            CaptureUnavailableReason.PERMISSION_MISSING -> stringResource(R.string.overlay_mic_permission_missing)
+                            CaptureUnavailableReason.SILENCED_BY_SYSTEM -> stringResource(R.string.overlay_mic_silenced)
+                            else -> stringResource(R.string.overlay_mic_unavailable)
+                        },
+                    )
+                }
+
+                PanelTabs()
+                Divider(color = Color(0x33FFFFFF), thickness = 1.dp)
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (panelView) {
+                        OverlayView.MEMBERS -> MembersView(myId, users)
+                        OverlayView.CHANNELS -> ChannelsView(channels)
+                        OverlayView.CHAT -> ChatView(users)
+                    }
+                }
+
+                Divider(color = Color(0x33FFFFFF), thickness = 1.dp)
+                ActionRow(isMicMuted = isMicMuted, isOutputMuted = isOutputMuted)
+            }
+        }
+    }
+
+    @Composable
+    private fun PanelHeader() {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragEnd = { endDrag() },
+                        onDragCancel = { endDrag() },
+                    ) { change, amount ->
+                        change.consume()
+                        moveBy(amount.x, amount.y)
+                    }
+                }
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(if (connected) Color(0xFF4CAF50) else Color(0xFFF44336), CircleShape),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = channelName ?: stringResource(R.string.overlay_offline),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PanelIconButton(
+                icon = Icons.Default.Home,
+                contentDescription = stringResource(R.string.overlay_open_app),
+                onClick = { openApp() },
+            )
+            PanelIconButton(
+                icon = Icons.Default.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.overlay_minimize),
+                onClick = { toggleExpanded() },
+            )
+        }
+    }
+
+    @Composable
+    private fun PanelTabs() {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            PanelTab(stringResource(R.string.overlay_tab_members), panelView == OverlayView.MEMBERS) {
+                panelView = OverlayView.MEMBERS
+            }
+            PanelTab(stringResource(R.string.overlay_tab_channels), panelView == OverlayView.CHANNELS) {
+                panelView = OverlayView.CHANNELS
+            }
+            PanelTab(stringResource(R.string.overlay_tab_chat), panelView == OverlayView.CHAT) {
+                panelView = OverlayView.CHAT
+            }
+        }
+    }
+
+    @Composable
+    private fun PanelTab(label: String, selected: Boolean, onClick: () -> Unit) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) Color.White else Color(0x99FFFFFF),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (selected) Color(0x33FFFFFF) else Color.Transparent)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+
+    @Composable
+    private fun MembersView(myId: Int?, users: List<User>) {
+        val activeUsers = users.filter { it.channelId == myChannelId() }
+        if (activeUsers.isEmpty()) {
+            EmptyHint(stringResource(R.string.overlay_members_empty))
+            return
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
+            items(activeUsers, key = { it.id }) { user ->
+                MemberRow(myId = myId, user = user)
+            }
+        }
+    }
+
+    @Composable
+    private fun MemberRow(myId: Int?, user: User) {
+        val isSpeaking = if (user.id == myId) {
+            delayedLocalSpeaking || activeSpeakerId == myId
+        } else {
+            user.id == activeSpeakerId
+        }
+        var avatarBitmap by remember(user.uid) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(user.uid) {
+            if (!user.uid.isNullOrEmpty()) {
+                val cached = avatarCache.getAvatar(user.uid, user.avatarId)
+                if (cached != null) {
+                    avatarBitmap = cached
+                } else if (!avatarCache.hasNoAvatar(user.uid, user.avatarId)) {
+                    // The download spans several user-list re-emissions: on
+                    // resume, skip the write if this slot was recreated —
+                    // writing a disposed remember state races composition
+                    avatarCache.loadAvatar(user.uid, user.avatarId, tsClient)
+                    if (isActive) {
+                        avatarBitmap = avatarCache.getAvatar(user.uid, user.avatarId)
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 3.dp, horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .then(
+                        if (isSpeaking) {
+                            Modifier.background(Color.Transparent)
+                                .border(2.dp, Color(0xFF2196F3), CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (avatarBitmap != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = avatarBitmap!!,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.Person,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = user.nickname,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isSpeaking) Color.White else Color(0xCCFFFFFF),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    @Composable
+    private fun ChannelsView(channels: List<Channel>) {
+        val rows = remember(channels, collapsedChannels) { channelRows(channels, collapsedChannels) }
+        if (rows.isEmpty()) {
+            EmptyHint(stringResource(R.string.overlay_channels_empty))
+            return
+        }
+        val focusRequester = remember { FocusRequester() }
+        // The password field is the only text input in the window; the window
+        // only takes focus (needed for the IME) while it is open
+        LaunchedEffect(passwordChannelId) {
+            setKeyboardVisible(passwordChannelId != null)
+            if (passwordChannelId != null) {
+                focusRequester.requestFocus()
+            }
+        }
+        DisposableEffect(Unit) {
+            onDispose { setKeyboardVisible(false) }
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
+            items(rows, key = { it.channel.id }) { row ->
+                Column {
+                    ChannelTreeRow(
+                        row = row,
+                        collapsing = row.channel.id in collapsedChannels,
+                        onToggle = { toggleCollapsed(row.channel.id) },
+                        onClick = { onChannelClick(row.channel) },
+                        contentColor = Color(0xE6FFFFFF),
+                        indentPerLevel = 10.dp,
+                        modifier = Modifier
+                            .padding(vertical = 3.dp, horizontal = 10.dp)
+                            .then(if (row.channel.id == myChannelId()) Modifier.background(Color(0x26FFFFFF), RoundedCornerShape(6.dp)) else Modifier),
+                    )
+                    if (passwordChannelId == row.channel.id) {
+                        InlinePasswordField(
+                            focusRequester = focusRequester,
+                            onSubmit = { password -> submitChannelPassword(row.channel.id, password) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun InlinePasswordField(focusRequester: FocusRequester, onSubmit: (String) -> Unit) {
+        var text by remember { mutableStateOf("") }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 10.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x33FFFFFF))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.overlay_channel_password),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0x80FFFFFF),
+                    )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onSubmit(text) }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                )
+            }
+            IconButton(
+                onClick = { onSubmit(text) },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = stringResource(R.string.confirm),
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun ChatView(users: List<User>) {
+        val preview = chatPreview
+        if (preview.isEmpty) {
+            EmptyHint(stringResource(R.string.overlay_chat_empty))
+            return
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
+            if (preview.channel.isNotEmpty()) {
+                item { SectionLabel(stringResource(R.string.overlay_chat_channel)) }
+                items(preview.channel) { message ->
+                    ChatLine(message)
+                }
+            }
+            if (preview.private.isNotEmpty()) {
+                item { SectionLabel(stringResource(R.string.overlay_chat_private)) }
+                items(preview.private) { conversation ->
+                    PrivateLine(preview = conversation, users = users)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ChatLine(message: ChatMessage) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) {
+            Text(
+                text = if (message.isMe) stringResource(R.string.overlay_me) else message.sender,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF90CAF9),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xE6FFFFFF),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    @Composable
+    private fun PrivateLine(preview: PrivateChatPreview, users: List<User>) {
+        val nickname = users.firstOrNull { it.uid == preview.conversationKey }?.nickname
+            ?: preview.conversationKey
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = nickname,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF90CAF9),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = preview.last.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (preview.unread > 0) Color.White else Color(0xB3FFFFFF),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (preview.unread > 0) {
+                Surface(shape = CircleShape, color = Color(0xFFD32F2F), modifier = Modifier.size(16.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (preview.unread > 99) "99+" else preview.unread.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SectionLabel(text: String) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = Color(0x99FFFFFF),
+            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
+        )
+    }
+
+    @Composable
+    private fun EmptyHint(text: String) {
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0x80FFFFFF),
+            )
+        }
+    }
+
+    @Composable
+    private fun WarningStrip(text: String) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0x4DFFB300))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.MicOff,
+                contentDescription = null,
+                tint = Color(0xFFFFB300),
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFFFD54F),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    @Composable
+    private fun ActionRow(isMicMuted: Boolean, isOutputMuted: Boolean) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = { audioBridge.toggleMute() },
+                modifier = Modifier.background(
+                    if (isMicMuted) Color(0x66F44336) else Color(0x33FFFFFF),
+                    CircleShape,
+                ),
+            ) {
+                Icon(
+                    imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = stringResource(if (isMicMuted) R.string.unmute_mic else R.string.mute_mic),
+                    tint = Color.White,
+                )
+            }
+            IconButton(
+                onClick = { audioBridge.toggleOutputMute() },
+                modifier = Modifier.background(
+                    if (isOutputMuted) Color(0x66F44336) else Color(0x33FFFFFF),
+                    CircleShape,
+                ),
+            ) {
+                Icon(
+                    imageVector = if (isOutputMuted) Icons.Default.HeadsetOff else Icons.Default.Headset,
+                    contentDescription = stringResource(if (isOutputMuted) R.string.notif_unmute else R.string.notif_mute),
+                    tint = Color.White,
+                )
+            }
+            IconButton(
+                onClick = onDisconnect,
+                modifier = Modifier.background(Color(0x33FFFFFF), CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ExitToApp,
+                    contentDescription = stringResource(R.string.disconnect),
+                    tint = Color(0xFFFF5252),
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun PanelIconButton(
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        contentDescription: String,
+        onClick: () -> Unit,
+    ) {
+        IconButton(onClick = onClick, modifier = Modifier.size(30.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color(0xCCFFFFFF),
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 
@@ -755,7 +1443,63 @@ class FloatingOverlay<H>(
 
         /** How long someone has to keep talking before the bubble shows them. */
         private const val SPEAKER_DELAY_MS = 500L
+
+        /** Gap kept between the docked window and the screen edge. */
+        private const val EDGE_MARGIN_DP = 8f
+
+        /** How long the expand/collapse anchor stays armed for the size change it expects. */
+        private const val ANCHOR_WINDOW_MS = 400L
+
+        /** How long the window manager gets to apply the focus change before the IME is asked. */
+        private const val KEYBOARD_DELAY_MS = 120L
+
+        private val BUBBLE_SIZE = 40.dp
+        private val BUBBLE_TOUCH_SIZE = 48.dp
+        private val PANEL_WIDTH = 248.dp
+        private val PANEL_MAX_HEIGHT = 340.dp
+
+        private const val POSITION_PREFS = "floating_window_prefs"
     }
+}
+
+/**
+ * Splits a drag delta into whole pixels to move the window by now, and the
+ * fraction to carry into the next event.
+ *
+ * Truncating each delta on its own throws the sub-pixel movement away event
+ * after event, so the window simply refuses to follow a slow, careful drag.
+ */
+internal fun dragStep(delta: Float, remainder: Float): Pair<Int, Float> {
+    val total = delta + remainder
+    val whole = total.toInt()
+    return whole to (total - whole)
+}
+
+/**
+ * Where the window lands when the finger lets go: against the nearer side
+ * edge, [margin] pixels in from it, and kept inside the screen vertically.
+ */
+internal fun snapPosition(
+    x: Int,
+    y: Int,
+    windowWidth: Int,
+    windowHeight: Int,
+    screenWidth: Int,
+    screenHeight: Int,
+    margin: Int = 0,
+): Pair<Int, Int> {
+    val maxX = (screenWidth - windowWidth).coerceAtLeast(0)
+    val maxY = (screenHeight - windowHeight).coerceAtLeast(0)
+    val clampedX = x.coerceIn(0, maxX)
+    val clampedY = y.coerceIn(0, maxY)
+    val leftDistance = clampedX
+    val rightDistance = maxX - clampedX
+    val snappedX = if (leftDistance <= rightDistance) {
+        margin.coerceAtMost(maxX)
+    } else {
+        (maxX - margin).coerceAtLeast(0)
+    }
+    return snappedX to clampedY
 }
 
 /**
@@ -816,3 +1560,61 @@ internal fun overlaySpeakerAction(
     }
     return OverlaySpeakerAction.None
 }
+
+/**
+ * Waits out the long-press timeout that turns a press into push-to-talk.
+ *
+ * Reads on the [PointerEventPass.Initial] pass and ignores whether the event
+ * was consumed, which is the whole point: the drag handler beside this one
+ * consumes every movement past the touch slop, and Compose's own
+ * `awaitLongPressOrCancellation` reads exactly that consumption as "cancelled".
+ *
+ * @param dragStarted whether the drag handler has taken the gesture over already
+ * @return true when the finger is still down — and still — once the timeout has run out
+ */
+private suspend fun AwaitPointerEventScope.awaitHoldStart(
+    down: PointerInputChange,
+    dragStarted: () -> Boolean,
+): Boolean {
+    val slop = viewConfiguration.touchSlop
+    var released = false
+    var moved = false
+    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+        while (!released && !moved) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change == null || change.changedToUpIgnoreConsumed()) {
+                released = true
+            } else {
+                moved = dragStarted() ||
+                    (change.position - down.position).getDistance() > slop
+            }
+        }
+    }
+    return !released && !moved
+}
+
+/**
+ * Waits for a push-to-talk hold to end.
+ *
+ * Nothing a hand does while holding a button down may end it: trembling,
+ * drifting past the touch slop, wandering off the bubble. The single
+ * exception is a finger moved on purpose — that is a drag, and the window
+ * has to obey it.
+ *
+ * @return the movement to hand over to the drag, or null when the hold ended
+ *         by itself (or the finger lifted)
+ */
+private suspend fun AwaitPointerEventScope.awaitHoldEnd(down: PointerInputChange): androidx.compose.ui.geometry.Offset? {
+    val escape = HOLD_DRAG_ESCAPE_DP.toPx()
+    while (true) {
+        val event = awaitPointerEvent(PointerEventPass.Initial)
+        val change = event.changes.firstOrNull { it.id == down.id } ?: return null
+        if (change.changedToUpIgnoreConsumed()) return null
+        val moved = change.position - down.position
+        if (moved.getDistance() >= escape) return moved
+    }
+}
+
+/** How far a finger has to travel from a held bubble to become a drag again. */
+private val HOLD_DRAG_ESCAPE_DP = 24.dp

@@ -104,9 +104,8 @@ fun ConnectionScreen(
     onConnected: () -> Unit,
     onNavigateToAbout: () -> Unit,
     onNavigateToLogs: () -> Unit = {},
-    // Share the activity-scoped instance that MainActivity keeps for its onStop
-    // overlay check — a nav-scoped duplicate would collect every flow and decode
-    // all bookmark icons a second time
+    // One activity-scoped instance for the whole screen: a nav-scoped duplicate
+    // would collect every flow and decode all bookmark icons a second time
     viewModel: ConnectionViewModel = viewModel(
         viewModelStoreOwner = LocalContext.current as ComponentActivity
     ),

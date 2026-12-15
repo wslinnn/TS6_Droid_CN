@@ -282,9 +282,6 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     val autoLoadImages: StateFlow<Boolean> = settingsStore.autoLoadImages
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val enableFloatingWindow: StateFlow<Boolean> = settingsStore.enableFloatingWindow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-
     val animeBackground: StateFlow<Boolean> = settingsStore.animeBackground
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
@@ -849,33 +846,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsStore.setAnimeBackground(enabled) }
     }
 
-    /** Mute state to restore when a PTT press ends (overlay unmutes survive). */
-    private var prePttMicMuted = true
-
-    /** True while a PTT press has the mic open; see [setPushToTalk]. */
-    private var pttHeld = false
-
     /**
-     * Push-to-talk press/release. Both calls are idempotent so every teardown
-     * path can safely re-assert "released": the gesture's own `finally`, the
-     * screen's DisposableEffect, and a duplicate release all converge on the
-     * same state, and a release without an outstanding press never overwrites
-     * the real mute state (it would otherwise re-mute a user who never used
-     * PTT).
+     * Push-to-talk press/release. The hold lives in the audio bridge, because
+     * the floating bubble's long press holds the same microphone.
      */
     fun setPushToTalk(pressed: Boolean) {
-        val bridge = audioBridge ?: return
-        if (pressed) {
-            if (pttHeld) return
-            // PTT only overrides the mute while held
-            prePttMicMuted = bridge.isMuted.value
-            pttHeld = true
-            bridge.setMuted(false)
-        } else {
-            if (!pttHeld) return
-            pttHeld = false
-            bridge.setMuted(prePttMicMuted)
-        }
+        audioBridge?.setPushToTalkHeld(pressed) ?: return
     }
 
     /** Same switch as the floating window / notification: flips the real mute state. */

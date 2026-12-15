@@ -175,7 +175,6 @@ fun ServerScreen(
     val audioGain by viewModel.audioGain.collectAsStateWithLifecycle()
     val showLinkThumbnails by viewModel.showLinkThumbnails.collectAsStateWithLifecycle()
     val autoLoadImages by viewModel.autoLoadImages.collectAsStateWithLifecycle()
-    val enableFloatingWindow by viewModel.enableFloatingWindow.collectAsStateWithLifecycle()
     val animeBackground by viewModel.animeBackground.collectAsStateWithLifecycle()
     val mutedUserIds by viewModel.mutedUserIds.collectAsStateWithLifecycle()
     val whisperTalkingUserIds by viewModel.whisperTalkingUserIds.collectAsStateWithLifecycle()
@@ -297,19 +296,6 @@ fun ServerScreen(
                 context.getString(R.string.poke_received_with_message, pokerName, message)
             }
             Toast.makeText(context, text, Toast.LENGTH_LONG).show()
-        }
-    }
-
-    // Show floating window when entering ServerScreen if enabled
-    LaunchedEffect(enableFloatingWindow) {
-        if (enableFloatingWindow) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && !android.provider.Settings.canDrawOverlays(context)) {
-                // Permission not granted, don't show
-            } else {
-                dev.tsdroid.service.TsConnectionService.instance?.showFloatingWindow()
-            }
-        } else {
-            dev.tsdroid.service.TsConnectionService.instance?.hideFloatingWindow()
         }
     }
 

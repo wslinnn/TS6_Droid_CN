@@ -8,7 +8,6 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -16,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import dev.tsdroid.data.LanguageCache
 import dev.tsdroid.data.SettingsStore
-import dev.tsdroid.viewmodel.ConnectionViewModel
 import dev.tsdroid.ui.theme.TsDroidTheme
 import dev.tsdroid.ui.screen.AppNavigation
 import dev.tsdroid.ui.screen.SplashScreen
@@ -30,12 +28,8 @@ import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import android.provider.Settings
-import dev.tsdroid.service.TsConnectionService
 
 class MainActivity : ComponentActivity() {
-    private val connectionViewModel: ConnectionViewModel by viewModels()
-    private val TAG = "MainActivity"
 
     override fun attachBaseContext(newBase: Context) {
         // Runs before anything else (cold start, rotation, recreate()) and
@@ -97,27 +91,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (isChangingConfigurations) return
-        // Read the setting from the ViewModel's cached state — no disk I/O
-        // on the main thread while the activity is stopping
-        if (!connectionViewModel.enableFloatingWindow.value) {
-            Log.d(TAG, "onStop: floating window is disabled in settings")
-            return
-        }
-        Log.d(TAG, "onStop: showing floating window")
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            Log.w(TAG, "Overlay permission not granted; skipping floating window")
-        } else {
-            connectionViewModel.showFloatingWindow()
         }
     }
 }

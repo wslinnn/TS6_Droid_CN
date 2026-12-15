@@ -1904,6 +1904,37 @@ class AudioBridge(
         tsClient.setInputMuted(newState)
     }
 
+    /** Mute state to put back when a push-to-talk hold ends. */
+    private var prePttMicMuted = true
+
+    /** True while a push-to-talk hold has the microphone open. */
+    private var pttHeld = false
+
+    /**
+     * Push-to-talk press/release. Both calls are idempotent so every teardown
+     * path can safely re-assert "released": the gesture's own `finally`, the
+     * screen's DisposableEffect, a window going away mid-hold and a duplicate
+     * release all converge on the same state, and a release without an
+     * outstanding press never overwrites the real mute state.
+     *
+     * Shared by the call screen's microphone button and the floating
+     * bubble's long press: the hold belongs to the microphone, not to a
+     * screen.
+     */
+    fun setPushToTalkHeld(pressed: Boolean) {
+        if (pressed) {
+            if (pttHeld) return
+            // PTT only overrides the mute while held
+            prePttMicMuted = _isMuted.value
+            pttHeld = true
+            setMuted(false)
+        } else {
+            if (!pttHeld) return
+            pttHeld = false
+            setMuted(prePttMicMuted)
+        }
+    }
+
     /**
      * Do not disturb. While it is on, no microphone mode transmits — see
      * [transmitPermitted]. It outlives capture sessions: the caller decides

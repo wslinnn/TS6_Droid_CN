@@ -55,6 +55,11 @@ class TsDroidApp : Application() {
 
             override fun onActivityStopped(activity: android.app.Activity) {
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                // Back to the background (a rotation is not): the floating
+                // window belongs on screen now, if it is enabled
+                if (startedActivities == 0 && !activity.isChangingConfigurations) {
+                    TsConnectionService.instance?.onAppBackground()
+                }
             }
 
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) {}
